@@ -1,0 +1,116 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import crypto from 'node:crypto';
+
+const SCHEMA = `
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+CREATE TABLE IF NOT EXISTS malls (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  utc_offset INTEGER NOT NULL DEFAULT 420, -- minutes: WIB 420, WITA 480, WIT 540; used for per-day/per-hour stats
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('admin', 'manager', 'staff')),
+  mall_id INTEGER REFERENCES malls(id),
+  created_at TEXT NOT NULL,
+  CHECK ((role = 'admin') = (mall_id IS NULL))
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS robots (
+  id INTEGER PRIMARY KEY,
+  mall_id INTEGER NOT NULL REFERENCES malls(id),
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  device_id TEXT,        -- robot_id the app reports (Android ID)
+  reported_name TEXT,    -- robot_name the app reports
+  app_version TEXT,
+  status TEXT,           -- data of the last heartbeat (JSON)
+  last_seen TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY,
+  robot_id INTEGER NOT NULL REFERENCES robots(id),
+  mall_id INTEGER NOT NULL REFERENCES malls(id),
+  type TEXT NOT NULL,
+  level TEXT NOT NULL,
+  message TEXT NOT NULL,
+  data TEXT NOT NULL,
+  at TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  ack_by TEXT,           -- name of who pressed "Ditangani" (kept even if the user is deleted)
+  ack_at TEXT
+);
+CREATE INDEX IF NOT EXISTS events_mall_at ON events(mall_id, at);
+CREATE INDEX IF NOT EXISTS events_type_at ON events(type, at);
+`;
+
+export const now = () => new Date().toISOString();
+export const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+export const newToken = () => crypto.randomBytes(32).toString('base64url');
+export const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
+
+export function openDb(path) {
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
+  db.exec(SCHEMA);
+  return db;
+}
+
+export function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  return `scrypt:${salt.toString('hex')}:${crypto.scryptSync(password, salt, 64).toString('hex')}`;
+}
+
+export function checkPassword(password, stored) {
+  const [, salt, hash] = String(stored).split(':');
+  if (!salt || !hash) return false;
+  return crypto.timingSafeEqual(crypto.scryptSync(String(password), Buffer.from(salt, 'hex'), 64), Buffer.from(hash, 'hex'));
+}
+
+export function createMall(db, { name, utc_offset = 420 }) {
+  name = String(name ?? '').trim();
+  if (!name) fail(400, 'Nama mall wajib diisi');
+  if (![420, 480, 540].includes(Number(utc_offset))) fail(400, 'Zona waktu harus WIB, WITA, atau WIT');
+  return Number(db.prepare('INSERT INTO malls (name, utc_offset, created_at) VALUES (?, ?, ?)').run(name, Number(utc_offset), now()).lastInsertRowid);
+}
+
+export function createUser(db, { email, name, password, role, mall_id }) {
+  email = String(email ?? '').trim();
+  name = String(name ?? '').trim() || email;
+  if (!/^\S+@\S+$/.test(email)) fail(400, 'Email tidak valid');
+  if (String(password ?? '').length < 8) fail(400, 'Kata sandi minimal 8 karakter');
+  if (!['admin', 'manager', 'staff'].includes(role)) fail(400, 'Peran tidak valid');
+  const mall = role === 'admin' ? null : Number(mall_id);
+  if (role !== 'admin' && !db.prepare('SELECT 1 FROM malls WHERE id = ?').get(mall)) fail(400, 'Mall tidak ditemukan');
+  try {
+    return Number(db.prepare('INSERT INTO users (email, name, password_hash, role, mall_id, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(email, name, hashPassword(String(password)), role, mall, now()).lastInsertRowid);
+  } catch (e) {
+    if (/UNIQUE/.test(e.message)) fail(409, 'Email sudah dipakai');
+    throw e;
+  }
+}
+
+/** Returns the robot's id and its token. Only the token's hash is stored, so the token is shown once. */
+export function createRobot(db, { mall_id, name }) {
+  name = String(name ?? '').trim();
+  if (!name) fail(400, 'Nama robot wajib diisi');
+  if (!db.prepare('SELECT 1 FROM malls WHERE id = ?').get(Number(mall_id))) fail(400, 'Mall tidak ditemukan');
+  const token = newToken();
+  const id = Number(db.prepare('INSERT INTO robots (mall_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)')
+    .run(Number(mall_id), name, sha256(token), now()).lastInsertRowid);
+  return { id, token };
+}

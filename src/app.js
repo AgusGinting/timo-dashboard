@@ -1,0 +1,328 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join, dirname } from 'node:path';
+import { now, sha256, newToken, fail, checkPassword, hashPassword, createMall, createUser, createRobot } from './db.js';
+
+const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
+const STATIC = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+};
+const SECURITY = {
+  'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+};
+const LEVELS = ['info', 'warning', 'alert'];
+const OFFLINE_MS = 3 * 60_000; // contract: no heartbeat for over 3 minutes = offline
+const SESSION_DAYS = 30;
+const LOGIN_WINDOW_MS = 15 * 60_000;
+const OFF = "(m.utc_offset || ' minutes')"; // shifts UTC to the mall's local time in SQLite date functions
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const EVENT_SELECT = `SELECT e.id, e.robot_id, r.name AS robot_name, e.mall_id, m.name AS mall_name, e.type, e.level,
+  e.message, e.data, e.at, e.ack_by, e.ack_at FROM events e JOIN robots r ON r.id = e.robot_id JOIN malls m ON m.id = e.mall_id`;
+
+const isAdmin = (u) => u.role === 'admin';
+const rowEvent = (r) => ({ ...r, data: JSON.parse(r.data) });
+const shiftDay = (day, n) => new Date(Date.parse(day) + n * 86400_000).toISOString().slice(0, 10);
+
+function send(res, status, body, headers = {}) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+  res.end(JSON.stringify(body));
+}
+
+async function readJson(req, limit = 64 * 1024) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > limit) fail(413, 'Data terlalu besar');
+    chunks.push(c);
+  }
+  try {
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error();
+    return body;
+  } catch {
+    fail(400, 'Isi harus objek JSON');
+  }
+}
+
+export function createApp(db, { retentionDays = 365 } = {}) {
+  const clients = new Set(); // open live-update streams (SSE)
+  const loginFails = new Map();
+  const timers = [
+    setInterval(() => { for (const c of clients) c.res.write(': ping\n\n'); }, 25_000), // keeps proxies/tunnels from closing idle streams
+    setInterval(cleanup, 6 * 3600_000),
+  ];
+  timers.forEach((t) => t.unref());
+  cleanup();
+
+  function cleanup() {
+    db.prepare('DELETE FROM events WHERE at < ?').run(new Date(Date.now() - retentionDays * 86400_000).toISOString());
+    db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now());
+    loginFails.clear();
+  }
+
+  function broadcast(mallId, msg) {
+    const line = `data: ${JSON.stringify(msg)}\n\n`;
+    for (const c of clients) if (isAdmin(c.user) || c.user.mall_id === mallId) c.res.write(line);
+  }
+
+  const eventById = (id) => rowEvent(db.prepare(`${EVENT_SELECT} WHERE e.id = ?`).get(id));
+
+  // ---------- robot → dashboard ----------
+
+  async function ingest(req, res) {
+    const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1];
+    const robot = token && db.prepare('SELECT id, mall_id FROM robots WHERE token_hash = ?').get(sha256(token));
+    if (!robot) return send(res, 401, { error: 'Token robot tidak dikenal' });
+    const b = await readJson(req);
+    const type = typeof b.type === 'string' ? b.type.trim() : '';
+    if (!/^[a-z0-9_]{1,64}$/.test(type)) fail(400, 'type tidak valid');
+    const level = LEVELS.includes(b.level) ? b.level : 'info'; // never drop an alert over a bad level
+    const received = now();
+    const t = Date.parse(b.at);
+    const at = Number.isNaN(t) ? received : new Date(t).toISOString();
+    const data = b.data && typeof b.data === 'object' && !Array.isArray(b.data) ? b.data : {};
+    const message = String(b.message ?? '').slice(0, 2000);
+    const deviceId = typeof b.robot_id === 'string' ? b.robot_id.slice(0, 64) : null;
+    const reportedName = typeof b.robot_name === 'string' ? b.robot_name.slice(0, 100) : null;
+    db.prepare('UPDATE robots SET last_seen = ?, device_id = COALESCE(?, device_id), reported_name = COALESCE(?, reported_name) WHERE id = ?')
+      .run(received, deviceId, reportedName, robot.id);
+
+    if (type === 'heartbeat') { // status only; 1440 a day per robot would bury the history
+      const version = typeof data.app_version === 'string' ? data.app_version.slice(0, 32) : null;
+      db.prepare('UPDATE robots SET status = ?, app_version = COALESCE(?, app_version) WHERE id = ?').run(JSON.stringify(data), version, robot.id);
+      broadcast(robot.mall_id, { kind: 'robot', robot_id: robot.id });
+      return send(res, 200, { ok: true });
+    }
+    const id = db.prepare('INSERT INTO events (robot_id, mall_id, type, level, message, data, at, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(robot.id, robot.mall_id, type, level, message, JSON.stringify(data), at, received).lastInsertRowid;
+    broadcast(robot.mall_id, { kind: 'event', event: eventById(id) });
+    send(res, 200, { ok: true, id: Number(id) });
+  }
+
+  // ---------- users and sessions ----------
+
+  async function login(req, res) {
+    const { email, password } = await readJson(req, 4096);
+    const key = `${req.socket.remoteAddress}|${String(email).toLowerCase()}`;
+    const f = loginFails.get(key);
+    const recent = f && Date.now() - f.since < LOGIN_WINDOW_MS;
+    if (recent && f.n >= 10) fail(429, 'Terlalu banyak percobaan. Coba lagi 15 menit lagi.');
+    const u = db.prepare('SELECT id, password_hash FROM users WHERE email = ?').get(String(email ?? '').trim());
+    if (!u || !checkPassword(password ?? '', u.password_hash)) {
+      const cur = recent ? f : { n: 0, since: Date.now() };
+      cur.n++;
+      loginFails.set(key, cur);
+      fail(401, 'Email atau kata sandi salah');
+    }
+    loginFails.delete(key);
+    const sid = newToken();
+    db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
+      .run(sha256(sid), u.id, new Date(Date.now() + SESSION_DAYS * 86400_000).toISOString());
+    const secure = req.headers['x-forwarded-proto'] === 'https' || req.socket.encrypted ? '; Secure' : '';
+    send(res, 200, { ok: true }, { 'Set-Cookie': `sid=${sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${secure}` });
+  }
+
+  function currentUser(req) {
+    const sid = /(?:^|;\s*)sid=([^;]+)/.exec(req.headers.cookie || '')?.[1];
+    return sid ? db.prepare(`SELECT u.id, u.email, u.name, u.role, u.mall_id FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ? AND s.expires_at > ?`).get(sha256(sid), now()) : undefined;
+  }
+
+  /** The mall a request may see: a user's own mall, or for the central admin the one asked for (null = all). */
+  const scopeMall = (u, requested) => (isAdmin(u) ? (requested ? Number(requested) : null) : u.mall_id);
+  const requireManager = (u) => u.role === 'staff' && fail(403, 'Tidak punya akses');
+  const checkMall = (u, mallId) => !isAdmin(u) && u.mall_id !== mallId && fail(403, 'Tidak punya akses');
+
+  // ---------- events and stats ----------
+
+  function eventWhere(user, q) {
+    const w = [];
+    const p = [];
+    const mall = scopeMall(user, q.get('mall_id'));
+    if (mall != null) { w.push('e.mall_id = ?'); p.push(mall); }
+    if (q.get('robot_id')) { w.push('e.robot_id = ?'); p.push(Number(q.get('robot_id'))); }
+    if (q.get('type')) { w.push('e.type = ?'); p.push(q.get('type')); }
+    if (q.get('alerts')) w.push("e.level <> 'info'");
+    for (const [key, op, pad] of [['from', '>=', -1], ['to', '<=', 2]]) {
+      const day = q.get(key);
+      if (!day) continue;
+      if (!DAY.test(day)) fail(400, 'Tanggal tidak valid');
+      // the cheap UTC bound uses the index; the local-date bound is exact
+      w.push(`e.at ${op === '>=' ? '>=' : '<'} ?`, `date(e.at, ${OFF}) ${op} ?`);
+      p.push(shiftDay(day, pad), day);
+    }
+    return { where: w.length ? `WHERE ${w.join(' AND ')}` : '', params: p };
+  }
+
+  function listEvents(user, q) {
+    const { where, params } = eventWhere(user, q);
+    const before = Number(q.get('before'));
+    const limit = Math.min(Math.max(Number(q.get('limit')) || 100, 1), 500);
+    const cond = before ? `${where ? `${where} AND` : 'WHERE'} e.id < ${before}` : where;
+    return db.prepare(`${EVENT_SELECT} ${cond} ORDER BY e.id DESC LIMIT ${limit}`).all(...params).map(rowEvent);
+  }
+
+  function stats(user, q) {
+    const { where, params } = eventWhere(user, q);
+    const W = `FROM events e JOIN malls m ON m.id = e.mall_id ${where ? `${where} AND` : 'WHERE'}`;
+    const all = (sql) => db.prepare(sql).all(...params);
+    const Q = "lower(trim(json_extract(e.data, '$.question')))";
+    const SPOT = "json_extract(e.data, '$.spot')";
+    return {
+      daily: all(`SELECT date(e.at, ${OFF}) AS day, SUM(e.type = 'greeting') AS greetings, SUM(e.type = 'conversation') AS conversations,
+        SUM(e.type = 'trip') AS trips ${W} e.type IN ('greeting', 'conversation', 'trip') GROUP BY day ORDER BY day`),
+      hours: all(`SELECT CAST(strftime('%H', e.at, ${OFF}) AS INTEGER) AS hour, COUNT(*) AS n
+        ${W} e.type IN ('greeting', 'conversation') GROUP BY hour ORDER BY hour`),
+      top_questions: all(`SELECT ${Q} AS question, COUNT(*) AS n, MAX(e.at) AS last_at
+        ${W} e.type = 'conversation' AND ${Q} <> '' GROUP BY 1 ORDER BY n DESC, last_at DESC LIMIT 20`),
+      unknown_questions: all(`SELECT ${Q} AS question, COUNT(*) AS n, MAX(e.at) AS last_at
+        ${W} e.type = 'conversation' AND json_extract(e.data, '$.unknown') = 1 AND ${Q} <> '' GROUP BY 1 ORDER BY n DESC, last_at DESC LIMIT 50`),
+      spots: all(`SELECT ${SPOT} AS spot, COUNT(*) AS n, SUM(json_extract(e.data, '$.result') = 'arrived') AS arrived
+        ${W} e.type = 'trip' AND ${SPOT} IS NOT NULL GROUP BY 1 ORDER BY n DESC LIMIT 20`),
+    };
+  }
+
+  // ---------- browser API ----------
+
+  async function api(req, res, path, q) {
+    // JSON-only writes also stop cross-site form posts (CSRF): browsers can't send this type cross-site without CORS
+    if (req.method !== 'GET' && !/^application\/json/i.test(req.headers['content-type'] || '')) fail(415, 'Harus JSON');
+    if (path === '/api/login' && req.method === 'POST') return login(req, res);
+    const user = currentUser(req);
+    if (!user) fail(401, 'Silakan masuk');
+    const M = req.method;
+    let m;
+
+    if (path === '/api/logout' && M === 'POST') {
+      db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash = ?').run(user.id, sha256(/sid=([^;]+)/.exec(req.headers.cookie)[1]));
+      return send(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' });
+    }
+    if (path === '/api/me' && M === 'GET') return send(res, 200, user);
+    if (path === '/api/me/password' && M === 'POST') {
+      const b = await readJson(req, 4096);
+      const { password_hash } = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id);
+      if (!checkPassword(b.old ?? '', password_hash)) fail(400, 'Kata sandi lama salah');
+      if (String(b.new ?? '').length < 8) fail(400, 'Kata sandi minimal 8 karakter');
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(b.new)), user.id);
+      return send(res, 200, { ok: true });
+    }
+    if (path === '/api/stream' && M === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+      res.write(': ok\n\n');
+      const c = { res, user };
+      clients.add(c);
+      req.on('close', () => clients.delete(c));
+      return;
+    }
+
+    if (path === '/api/malls') {
+      if (M === 'GET') {
+        const rows = isAdmin(user)
+          ? db.prepare('SELECT id, name, utc_offset FROM malls ORDER BY name').all()
+          : db.prepare('SELECT id, name, utc_offset FROM malls WHERE id = ?').all(user.mall_id);
+        return send(res, 200, rows);
+      }
+      if (M === 'POST') {
+        if (!isAdmin(user)) fail(403, 'Hanya admin pusat');
+        return send(res, 200, { id: createMall(db, await readJson(req)) });
+      }
+    }
+
+    if (path === '/api/robots') {
+      if (M === 'GET') {
+        const mall = scopeMall(user, q.get('mall_id'));
+        const rows = db.prepare(`SELECT r.id, r.mall_id, m.name AS mall_name, r.name, r.device_id, r.reported_name, r.app_version, r.status, r.last_seen
+          FROM robots r JOIN malls m ON m.id = r.mall_id ${mall == null ? '' : 'WHERE r.mall_id = ?'} ORDER BY m.name, r.name`)
+          .all(...(mall == null ? [] : [mall]));
+        return send(res, 200, rows.map((r) => ({
+          ...r,
+          status: r.status ? JSON.parse(r.status) : null,
+          online: !!r.last_seen && Date.now() - Date.parse(r.last_seen) < OFFLINE_MS,
+        })));
+      }
+      if (M === 'POST') {
+        requireManager(user);
+        const b = await readJson(req);
+        return send(res, 200, createRobot(db, { name: b.name, mall_id: isAdmin(user) ? b.mall_id : user.mall_id }));
+      }
+    }
+    if ((m = /^\/api\/robots\/(\d+)\/token$/.exec(path)) && M === 'POST') {
+      requireManager(user);
+      const robot = db.prepare('SELECT id, mall_id FROM robots WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Robot tidak ditemukan');
+      checkMall(user, robot.mall_id);
+      const token = newToken(); // the old token stops working right away
+      db.prepare('UPDATE robots SET token_hash = ? WHERE id = ?').run(sha256(token), robot.id);
+      return send(res, 200, { id: robot.id, token });
+    }
+
+    if (path === '/api/users') {
+      requireManager(user);
+      if (M === 'GET') {
+        const mall = scopeMall(user, q.get('mall_id'));
+        const rows = db.prepare(`SELECT u.id, u.email, u.name, u.role, u.mall_id, m.name AS mall_name FROM users u LEFT JOIN malls m ON m.id = u.mall_id
+          ${mall == null ? '' : 'WHERE u.mall_id = ?'} ORDER BY m.name, u.name`).all(...(mall == null ? [] : [mall]));
+        return send(res, 200, rows);
+      }
+      if (M === 'POST') {
+        const b = await readJson(req, 4096);
+        if (!isAdmin(user) && !['manager', 'staff'].includes(b.role)) fail(403, 'Pengelola mall hanya bisa menambah pengelola atau petugas');
+        return send(res, 200, { id: createUser(db, { ...b, mall_id: isAdmin(user) ? b.mall_id : user.mall_id }) });
+      }
+    }
+    if ((m = /^\/api\/users\/(\d+)$/.exec(path)) && M === 'DELETE') {
+      requireManager(user);
+      const target = db.prepare('SELECT id, role, mall_id FROM users WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Pengguna tidak ditemukan');
+      if (target.id === user.id) fail(400, 'Tidak bisa menghapus akun sendiri');
+      if (!isAdmin(user) && (target.role === 'admin' || target.mall_id !== user.mall_id)) fail(403, 'Tidak punya akses');
+      db.prepare('DELETE FROM users WHERE id = ?').run(target.id);
+      return send(res, 200, { ok: true });
+    }
+
+    if (path === '/api/events' && M === 'GET') return send(res, 200, listEvents(user, q));
+    if ((m = /^\/api\/events\/(\d+)\/ack$/.exec(path)) && M === 'POST') {
+      const row = db.prepare('SELECT id, mall_id, level, ack_at FROM events WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Event tidak ditemukan');
+      checkMall(user, row.mall_id);
+      if (row.level === 'info') fail(400, 'Event info tidak perlu ditangani');
+      if (!row.ack_at) db.prepare('UPDATE events SET ack_by = ?, ack_at = ? WHERE id = ?').run(user.name, now(), row.id);
+      const event = eventById(row.id);
+      broadcast(row.mall_id, { kind: 'event', event });
+      return send(res, 200, event);
+    }
+    if (path === '/api/stats' && M === 'GET') return send(res, 200, stats(user, q));
+
+    fail(404, 'Tidak ditemukan');
+  }
+
+  async function handle(req, res) {
+    try {
+      // the app builds "{url}/api/..." so a URL ending in "/" gives "//api", which new URL() would read as a host
+      const url = new URL(req.url.replace(/^\/{2,}/, '/'), 'http://localhost');
+      const path = url.pathname.replace(/\/{2,}/g, '/');
+      if (path === '/api/robot/events' && req.method === 'POST') return await ingest(req, res);
+      if (path === '/healthz') return send(res, 200, { ok: true });
+      if (path.startsWith('/api/')) return await api(req, res, path, url.searchParams);
+      const file = STATIC[path];
+      if (!file) return send(res, 404, { error: 'Tidak ditemukan' });
+      res.writeHead(200, { 'Content-Type': file[1], 'Cache-Control': 'no-cache', ...SECURITY });
+      res.end(readFileSync(join(PUBLIC, file[0])));
+    } catch (e) {
+      if (res.headersSent) return res.end();
+      if (e.status) return send(res, e.status, { error: e.message });
+      console.error(e);
+      send(res, 500, { error: 'Kesalahan server' });
+    }
+  }
+
+  return {
+    handle,
+    close() {
+      timers.forEach(clearInterval);
+      for (const c of clients) c.res.end();
+    },
+  };
+}

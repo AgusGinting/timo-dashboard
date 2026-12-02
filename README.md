@@ -1,0 +1,112 @@
+# Dashboard Timo
+
+Dashboard web untuk pengelola mall. Isinya: status robot Timo secara langsung, peringatan real-time dengan tombol **Ditangani**, riwayat event, dan statistik (sapaan, percakapan, pengantaran, jam ramai, pertanyaan terpopuler, dan pertanyaan yang tidak bisa dijawab robot).
+
+Dibuat dengan Node.js saja, memakai `node:http` dan `node:sqlite` bawaan, tanpa `npm install`. Semua data tersimpan di satu file SQLite.
+
+## Menjalankan dengan Docker
+
+```sh
+cp .env.example .env      # lalu isi ADMIN_EMAIL dan ADMIN_PASSWORD
+docker compose up -d
+```
+
+Buka `http://localhost:8080` dan masuk dengan email serta sandi admin tadi. `ADMIN_*` hanya dipakai saat database masih kosong. Setelah itu kamu boleh menghapusnya dari `.env`.
+
+Database tersimpan di volume Docker `data` dan tidak hilang walaupun container dihapus. Cadangkan dengan:
+
+```sh
+docker compose cp dashboard:/app/data/dashboard.db ./cadangan-dashboard.db
+```
+
+Memperbarui ke versi baru: `docker compose up -d --build`.
+
+## Menjalankan langsung dengan Node
+
+Butuh Node 22.5 atau lebih baru.
+
+```sh
+# macOS / Linux
+ADMIN_EMAIL=admin@contoh.id ADMIN_PASSWORD='sandi-panjang' npm start
+```
+
+```powershell
+# Windows PowerShell
+$env:ADMIN_EMAIL='admin@contoh.id'; $env:ADMIN_PASSWORD='sandi-panjang'; npm start
+```
+
+Database ada di `data/dashboard.db`. Pengaturan lewat variabel lingkungan:
+
+| Variabel | Bawaan | Arti |
+|---|---|---|
+| `PORT` | `8080` | Port web |
+| `DB_PATH` | `data/dashboard.db` | Lokasi file SQLite |
+| `RETENTION_DAYS` | `365` | Event yang lebih lama dihapus otomatis, termasuk teks pertanyaan pengunjung |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | – | Admin pusat pertama, hanya dipakai saat database kosong |
+
+Peringatan "SQLite is an experimental feature" di log itu normal untuk Node 22.
+
+Untuk menjalankan tes: `npm test`.
+
+## Menambah mall, robot, dan pengguna
+
+Semuanya dilakukan di tab **Pengaturan**.
+
+1. **Mall** (khusus admin pusat): isi nama dan zona waktu (WIB, WITA, atau WIT). Zona waktu dipakai untuk statistik per hari dan per jam.
+2. **Robot**: isi nama robot lalu klik **Tambah robot & buat token**. Token hanya ditampilkan **sekali**, jadi langsung salin.
+3. Di aplikasi robot, buka Pengaturan → **Dashboard pengelola**, lalu isi:
+   - **Alamat dashboard**: alamat yang bisa dijangkau robot, misalnya `http://192.168.1.20:8080` (IP laptop di Wi-Fi yang sama) atau alamat Cloudflare Tunnel. Isi tanpa `/api/...`.
+   - **Token**: token yang tadi disalin.
+
+   Tekan **Tes dashboard** di aplikasi. Event "Tes" seharusnya muncul di tab Riwayat.
+4. Kalau token bocor atau robot diganti, klik **Buat token baru**. Token lama langsung tidak berlaku.
+5. **Pengguna**: admin pusat bisa menambah semua peran. Pengelola mall bisa menambah pengelola dan petugas untuk mall-nya sendiri.
+
+| Peran | Bisa melihat | Bisa mengelola |
+|---|---|---|
+| Admin pusat | Semua mall | Mall, robot, pengguna |
+| Pengelola mall | Mall-nya | Robot dan pengguna di mall-nya |
+| Petugas | Mall-nya | Hanya menekan "Ditangani" dan mengganti sandi sendiri |
+
+Supaya suara dan notifikasi browser berbunyi, klik **Aktifkan suara & notifikasi** setiap kali membuka dashboard. Browser tidak mengizinkan bunyi sebelum ada klik. Selama ada peringatan mendesak (minta petugas, tombol darurat) yang belum ditangani, bunyi diulang tiap 10 detik.
+
+## Kontrak data dari robot
+
+`POST /api/robot/events` dengan header `Authorization: Bearer <token robot>` dan isi JSON:
+
+```json
+{ "robot_id": "...", "robot_name": "...", "type": "staff_requested", "level": "alert",
+  "message": "...", "at": "2026-12-02T09:15:00Z", "data": { "question": "..." } }
+```
+
+Balasan dari dashboard:
+- `200`: diterima.
+- `401`: token salah atau tidak ada.
+- `400`: `type` tidak valid.
+- `413`: data lebih dari 64 KB.
+
+Robot membuang event yang dibalas `4xx`, dan mencoba ulang kalau gagal karena hal lain.
+
+Cara dashboard memperlakukan isi event:
+- **Robot dikenali dari token**, bukan dari `robot_id`. `robot_id` dan `robot_name` hanya disimpan sebagai info.
+- `heartbeat` hanya memperbarui status robot dan tidak masuk ke riwayat. Robot dianggap offline kalau tidak ada kabar lebih dari 3 menit.
+- `level` yang tidak dikenal dianggap `info`.
+- `at` yang tidak valid diganti dengan waktu event diterima.
+- Statistik memakai `greeting`, `conversation` (`data.question`, `data.unknown`), dan `trip` (`data.spot`, `data.result`).
+
+Daftar lengkap jenis event ada di `STATUS.md` milik aplikasi robot (bagian "Kontrak data ke dashboard").
+
+## Keamanan
+
+- Kata sandi disimpan dengan scrypt. Token robot dan sesi hanya disimpan sebagai hash SHA-256.
+- Cookie sesi `HttpOnly` dan `SameSite=Lax`. Setiap permintaan tulis wajib JSON, sehingga form dari situs lain tidak bisa mengirim perintah atas nama pengguna.
+- Setelah 10 kali salah sandi, login untuk email itu dari alamat yang sama dikunci 15 menit.
+- Untuk akses dari internet, pakai HTTPS (misalnya Cloudflare Tunnel). Jangan buka port 8080 langsung ke internet.
+
+## Belum termasuk (versi berikutnya)
+
+- Edit konten dari jauh.
+- Perintah jarak jauh ke robot.
+- Peta posisi robot.
+- Laporan bulanan.
+- Lupa sandi: belum ada tombol reset. Admin lain bisa menghapus akun itu lalu membuatnya lagi.
