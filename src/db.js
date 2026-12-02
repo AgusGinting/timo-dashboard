@@ -54,6 +54,22 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_mall_at ON events(mall_id, at);
 CREATE INDEX IF NOT EXISTS events_type_at ON events(type, at);
+-- an unanswered question someone added to the mall info; asks after resolved_at count as unanswered again
+CREATE TABLE IF NOT EXISTS resolved_questions (
+  mall_id INTEGER NOT NULL REFERENCES malls(id),
+  question TEXT NOT NULL, -- lower(trim(question)), the same key the statistics group by
+  resolved_by TEXT NOT NULL,
+  resolved_at TEXT NOT NULL,
+  PRIMARY KEY (mall_id, question)
+);
+-- battery level sampled from heartbeats (at most one row per robot per 5 minutes) for the robot detail chart
+CREATE TABLE IF NOT EXISTS battery_samples (
+  robot_id INTEGER NOT NULL REFERENCES robots(id),
+  at TEXT NOT NULL,
+  battery INTEGER NOT NULL,
+  charging INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS battery_robot_at ON battery_samples(robot_id, at);
 `;
 
 export const now = () => new Date().toISOString();

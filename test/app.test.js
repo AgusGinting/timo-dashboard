@@ -91,3 +91,68 @@ test('statistics use the mall time zone and count unanswered questions', async (
   const none = await get(`/api/stats?mall_id=${mallA}&from=2026-12-03&to=2026-12-03`, admin);
   assert.deepEqual(none.daily, []);
 });
+
+test('history filters: search, hour, destination, question, unanswered', async () => {
+  const admin = await loginAs('admin@x.id');
+  const ids = (rows) => rows.map((e) => e.type);
+  // all of these were sent at 09:15 UTC = 16 WIB by the statistics test
+  assert.ok((await get(`/api/events?mall_id=${mallA}&q=BIOSKOP`, admin)).every((e) => /bioskop/i.test(e.data.question)));
+  assert.equal((await get(`/api/events?mall_id=${mallA}&q=bioskop`, admin)).length, 1);
+  assert.equal((await get(`/api/events?mall_id=${mallA}&q=100%25`, admin)).length, 0); // % is matched literally, not as a wildcard
+  assert.ok((await get(`/api/events?mall_id=${mallA}&hour=16`, admin)).length >= 6);
+  assert.equal((await get(`/api/events?mall_id=${mallA}&hour=3`, admin)).length, 0);
+  assert.equal((await fetch(`${base}/api/events?hour=25`, { headers: admin })).status, 400);
+  assert.deepEqual(ids(await get(`/api/events?mall_id=${mallA}&spot=Toilet`, admin)), ['trip', 'trip']);
+  assert.deepEqual(new Set(ids(await get(`/api/events?mall_id=${mallA}&type=greeting,trip`, admin))), new Set(['greeting', 'trip']));
+  assert.equal((await get(`/api/events?mall_id=${mallA}&question=DI%20MANA%20TOILET%3F`, admin)).length, 2);
+  assert.deepEqual((await get(`/api/events?mall_id=${mallA}&unknown=1`, admin)).map((e) => e.data.question), ['Jam buka bioskop?']);
+});
+
+test('event detail is scoped to the mall', async () => {
+  const admin = await loginAs('admin@x.id');
+  const managerB = await loginAs('b@x.id');
+  const [ev] = await get(`/api/events?mall_id=${mallA}&limit=1`, admin);
+  assert.equal((await get(`/api/events/${ev.id}`, admin)).id, ev.id);
+  assert.equal((await fetch(`${base}/api/events/${ev.id}`, { headers: managerB })).status, 403);
+  assert.equal((await fetch(`${base}/api/events/999999`, { headers: admin })).status, 404);
+});
+
+test('an unanswered question marked as added leaves the list until it is asked again', async () => {
+  const admin = await loginAs('admin@x.id');
+  const managerB = await loginAs('b@x.id');
+  const unknown = async () => (await get(`/api/stats?mall_id=${mallA}`, admin)).unknown_questions.map((q) => `${q.question}:${q.n}`);
+  assert.deepEqual(await unknown(), ['jam buka bioskop?:1']);
+  // a non-admin's mall_id is ignored: this marks it for mall B only, and mall A's list is untouched
+  await post('/api/questions/resolve', { mall_id: mallA, question: 'Jam buka bioskop?' }, { cookie: managerB.cookie });
+  assert.deepEqual(await unknown(), ['jam buka bioskop?:1']);
+  assert.equal((await post('/api/questions/resolve', { mall_id: mallA, question: ' ' }, { cookie: admin.cookie })).status, 400);
+  assert.equal((await post('/api/questions/resolve', { mall_id: mallA, question: ' Jam buka BIOSKOP? ' }, { cookie: admin.cookie })).status, 200);
+  assert.deepEqual(await unknown(), []);
+  const s = await get(`/api/stats?mall_id=${mallA}`, admin);
+  assert.equal(s.resolved_questions[0].question, 'jam buka bioskop?');
+  assert.equal(s.resolved_questions[0].resolved_by, 'admin@x.id');
+
+  // asked again after it was resolved: back on the list, counting only the new ask
+  const conv = event('conversation', 'info', { question: 'Jam buka bioskop?', answer: '...', unknown: true }, new Date(Date.now() + 1000).toISOString());
+  await post('/api/robot/events', conv, robotAuth);
+  assert.deepEqual(await unknown(), ['jam buka bioskop?:1']);
+
+  // undo restores every ask
+  assert.equal((await post('/api/questions/unresolve', { mall_id: mallA, question: 'jam buka bioskop?' }, { cookie: admin.cookie })).status, 200);
+  assert.deepEqual(await unknown(), ['jam buka bioskop?:2']);
+});
+
+test('battery samples: at most one per 5 minutes, never 0, scoped to the mall', async () => {
+  const beat = (battery) => post('/api/robot/events', event('heartbeat', 'info', { battery, charging: false }), robotAuth);
+  const admin = await loginAs('admin@x.id');
+  const managerB = await loginAs('b@x.id');
+  const before = (await get(`/api/robots/${robotA.id}/battery`, admin)).length; // the heartbeat test stored one
+  await beat(0);
+  await beat(61);
+  await beat(60);
+  const after = await get(`/api/robots/${robotA.id}/battery`, admin);
+  assert.equal(before, 1);
+  assert.equal(after.length, 1);
+  assert.equal(after[0].battery, 55);
+  assert.equal((await fetch(`${base}/api/robots/${robotA.id}/battery`, { headers: managerB })).status, 403);
+});

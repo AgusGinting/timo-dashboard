@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="id">
+<html lang="id" data-style="ceria">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -11,7 +11,7 @@
   <section id="login" class="login" hidden>
     <div class="login-board">
       <p class="wordmark">Timo</p>
-      <p>Status robot dan panggilan pengunjung di mall Anda.</p>
+      <p>Ruang kendali robot pemandu mall: status robot, panggilan pengunjung, dan apa yang ditanyakan orang hari ini.</p>
     </div>
     <form id="loginForm" class="login-form">
       <h1>Masuk</h1>
@@ -22,64 +22,99 @@
     </form>
   </section>
 
-  <div id="main" hidden>
-    <header class="board">
-      <span class="wordmark">Timo</span>
-      <select id="mallSelect" aria-label="Mall yang ditampilkan" hidden></select>
-      <span id="mallName" class="mall-name"></span>
+  <div id="main" class="app" hidden>
+    <aside class="side">
+      <div class="side-top">
+        <span class="wordmark">Timo</span>
+        <select id="mallSelect" aria-label="Mall yang ditampilkan" hidden></select>
+        <span id="mallName" class="mall-name"></span>
+      </div>
       <nav id="tabs" aria-label="Halaman">
-        <button data-tab="robots">Robot</button>
-        <button data-tab="alerts">Peringatan<span id="alertCount" class="count" hidden></span></button>
-        <button data-tab="history">Riwayat</button>
-        <button data-tab="stats">Statistik</button>
-        <button data-tab="settings">Pengaturan</button>
+        <button data-tab="overview" aria-keyshortcuts="1">Dashboard</button>
+        <button data-tab="alerts" aria-keyshortcuts="2">Peringatan<span id="alertCount" class="count" hidden></span></button>
+        <button data-tab="history" aria-keyshortcuts="3">Riwayat</button>
+        <button data-tab="stats" aria-keyshortcuts="4">Statistik</button>
+        <button data-tab="settings" aria-keyshortcuts="5">Pengaturan</button>
       </nav>
-      <div class="me">
+      <div class="side-foot">
+        <span class="clock" id="clock" aria-hidden="true"></span>
         <button id="notifyBtn" class="sound" aria-pressed="false">Bunyi mati</button>
-        <span id="who"></span>
-        <button id="logoutBtn" class="link">Keluar</button>
+        <button id="modeBtn" class="quiet">Mode gelap</button>
+        <button id="fullBtn" class="quiet">Layar penuh</button>
+        <span id="who" class="who"></span>
+        <button id="logoutBtn" class="quiet">Keluar</button>
       </div>
-    </header>
+    </aside>
 
-    <section id="urgent" class="urgent" aria-label="Peringatan mendesak" aria-live="assertive"></section>
+    <div class="content">
+      <section id="urgent" class="urgent" aria-label="Peringatan mendesak" aria-live="assertive"></section>
+      <main>
+        <p id="error" class="error" role="alert"></p>
 
-    <main>
-      <p id="error" class="error" role="alert"></p>
+        <div id="tab-overview" class="tab overview">
+          <section class="fleet-wrap" aria-labelledby="fleetTitle">
+            <div class="panel-head"><h1 id="fleetTitle">Robot</h1><p id="fleetSummary" class="muted"></p></div>
+            <div id="fleet" class="fleet"></div>
+          </section>
+          <section class="today" aria-labelledby="todayTitle">
+            <div class="panel-head"><h2 id="todayTitle">Hari ini</h2><p class="muted">Dibanding kemarin, dengan tren 7 hari terakhir.</p></div>
+            <div id="todayFigures" class="today-figures"></div>
+          </section>
+          <section class="hours-today" aria-labelledby="hoursTitle">
+            <div class="panel-head"><h2 id="hoursTitle">Keramaian hari ini per jam</h2><p id="hoursNote" class="muted"></p></div>
+            <div id="hoursToday"></div>
+          </section>
+          <section class="live" aria-labelledby="liveTitle">
+            <div class="panel-head"><h2 id="liveTitle"><span class="live-dot" aria-hidden="true"></span>Aktivitas langsung</h2></div>
+            <ol id="timeline" class="timeline" aria-live="polite"></ol>
+          </section>
+        </div>
 
-      <div id="tab-robots" class="tab"></div>
+        <div id="tab-alerts" class="tab"></div>
 
-      <div id="tab-alerts" class="tab"></div>
+        <div id="tab-history" class="tab">
+          <h1>Riwayat event</h1>
+          <form id="historyForm" class="filters" role="search">
+            <label class="grow">Cari <input type="search" name="q" maxlength="100" placeholder="Pertanyaan, jawaban, pesan, atau tujuan" aria-keyshortcuts="/"></label>
+            <label>Robot <select name="robot_id" class="robotSelect"></select></label>
+            <label>Jenis <select name="type" id="typeSelect"></select></label>
+            <label>Dari <input type="date" name="from"></label>
+            <label>Sampai <input type="date" name="to"></label>
+            <button>Tampilkan</button>
+          </form>
+          <div id="quickChips" class="chips" role="group" aria-label="Filter cepat"></div>
+          <div id="activeFilters" class="active-filters"></div>
+          <p id="historyCount" class="muted count-line" aria-live="polite"></p>
+          <table class="rows history">
+            <thead><tr><th>Waktu</th><th>Robot</th><th>Jenis</th><th>Isi</th><th>Ditangani</th></tr></thead>
+            <tbody id="historyBody"></tbody>
+          </table>
+          <button id="moreBtn" hidden>Muat 100 berikutnya</button>
+        </div>
 
-      <div id="tab-history" class="tab">
-        <h1>Riwayat event</h1>
-        <form id="historyForm" class="filters">
-          <label>Robot <select name="robot_id" class="robotSelect"></select></label>
-          <label>Jenis <select name="type" id="typeSelect"></select></label>
-          <label>Dari <input type="date" name="from"></label>
-          <label>Sampai <input type="date" name="to"></label>
-          <button>Tampilkan</button>
-        </form>
-        <table class="rows history">
-          <thead><tr><th>Waktu</th><th>Robot</th><th>Jenis</th><th>Isi</th><th>Ditangani</th></tr></thead>
-          <tbody id="historyBody"></tbody>
-        </table>
-        <button id="moreBtn" hidden>Muat 100 berikutnya</button>
-      </div>
+        <div id="tab-stats" class="tab">
+          <h1 id="statsTitle">Statistik</h1>
+          <form id="statsForm" class="filters">
+            <label>Robot <select name="robot_id" class="robotSelect"></select></label>
+            <label>Dari <input type="date" name="from"></label>
+            <label>Sampai <input type="date" name="to"></label>
+            <button>Tampilkan</button>
+          </form>
+          <div id="statsBody"></div>
+        </div>
 
-      <div id="tab-stats" class="tab">
-        <h1 id="statsTitle">Statistik</h1>
-        <form id="statsForm" class="filters">
-          <label>Robot <select name="robot_id" class="robotSelect"></select></label>
-          <label>Dari <input type="date" name="from"></label>
-          <label>Sampai <input type="date" name="to"></label>
-          <button>Tampilkan</button>
-        </form>
-        <div id="statsBody"></div>
-      </div>
-
-      <div id="tab-settings" class="tab"></div>
-    </main>
+        <div id="tab-settings" class="tab"></div>
+      </main>
+    </div>
   </div>
+  <dialog id="drawer" class="drawer" aria-labelledby="drawerTitle">
+    <div class="drawer-head">
+      <div><h2 id="drawerTitle"></h2><p id="drawerSub" class="drawer-sub"></p></div>
+      <button class="close" data-close>Tutup</button>
+    </div>
+    <div id="drawerBody" class="drawer-body"></div>
+  </dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <div id="tip" class="tip" role="tooltip" hidden></div>
   <script src="/app.js"></script>
 </body>

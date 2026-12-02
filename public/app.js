@@ -30,6 +30,22 @@ const hm = (iso) => new Date(iso).toLocaleTimeString('id-ID', { hour: '2-digit',
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const typeLabel = (t) => TYPES[t] || t;
 const rtf = new Intl.RelativeTimeFormat('id', { numeric: 'auto' });
+const STYLES = { ceria: 'Ceria', kendali: 'Ruang kendali', lobi: 'Lobi', grid: 'Grid', cetak: 'Cetak biru', brutal: 'Brutal', butik: 'Butik', papan: 'Papan petunjuk' };
+if (STYLES[localStorage.getItem('timo-style')]) document.documentElement.dataset.style = localStorage.getItem('timo-style');
+// Light/dark: 'auto' follows the device; 'light'/'dark' are forced via data-mode on <html>. Saved per browser.
+const MODES = { auto: 'Ikuti perangkat', light: 'Terang', dark: 'Gelap' };
+const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+const isDark = () => (document.documentElement.dataset.mode ? document.documentElement.dataset.mode === 'dark' : darkQuery.matches);
+function setMode(mode) {
+  if (mode === 'light' || mode === 'dark') { document.documentElement.dataset.mode = mode; localStorage.setItem('timo-mode', mode); }
+  else { delete document.documentElement.dataset.mode; localStorage.removeItem('timo-mode'); }
+  const btn = document.getElementById('modeBtn');
+  if (btn) btn.textContent = isDark() ? 'Mode terang' : 'Mode gelap';
+  const sel = document.getElementById('modeSelect');
+  if (sel) sel.value = document.documentElement.dataset.mode || 'auto';
+}
+setMode(localStorage.getItem('timo-mode'));
+darkQuery.addEventListener('change', () => setMode(document.documentElement.dataset.mode));
 
 function ago(iso) {
   const s = (Date.now() - Date.parse(iso)) / 1000;
@@ -50,7 +66,7 @@ let me;
 let malls = [];
 let robots = [];
 let alerts = [];
-let tab = 'robots';
+let tab = 'overview';
 let historyBefore = null;
 let audio;
 let soundOn = false;
@@ -111,6 +127,8 @@ async function boot() {
   if (started) return;
   started = true;
   connectStream();
+  tick();
+  setInterval(tick, 15_000);
   setInterval(() => { loadRobots().catch(showError); renderAlerts(); }, 30_000); // online/offline and "x menit lalu" change on their own
   setInterval(() => { if (alerts.some((a) => !a.ack_at && URGENT.has(a.type))) beep(2); }, 10_000);
 }
@@ -131,7 +149,7 @@ $('#mallSelect').onchange = refreshAll;
 async function refreshAll() {
   showError();
   try {
-    await Promise.all([loadRobots(), loadAlerts()]);
+    await Promise.all([loadRobots(), loadAlerts(), loadTimeline()]);
     showTab(tab);
   } catch (e) { showError(e); }
 }
@@ -144,12 +162,13 @@ function showTab(name) {
     if (b.dataset.tab === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
   for (const d of document.querySelectorAll('.tab')) d.hidden = d.id !== `tab-${name}`;
+  if (name === 'overview') loadOverview().catch(showError);
   if (name === 'history') loadHistory().catch(showError);
   if (name === 'stats') loadStats().catch(showError);
   if (name === 'settings') renderSettings().catch(showError);
 }
 
-$('#tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); };
+$('#tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) { showTab(b.dataset.tab); window.scrollTo(0, 0); } };
 
 // ---------- robots ----------
 
@@ -163,39 +182,146 @@ async function loadRobots() {
     sel.innerHTML = '<option value="">Semua robot</option>' + robots.map((r) => `<option value="${r.id}">${esc(r.name)}</option>`).join('');
     sel.value = keep;
   }
-  const online = robots.filter((r) => r.online).length;
-  $('#tab-robots').innerHTML = `
-    <div class="section-head">
-      <h1>Robot</h1>
-      <p>${robots.length ? `${online} dari ${robots.length} robot online. ` : ''}Robot dianggap offline kalau tidak memberi kabar lebih dari 3 menit.</p>
-    </div>
-    ${robots.length ? `<table class="rows">
-      <thead><tr><th>Robot</th><th>Status</th><th>Baterai</th><th>Tombol darurat</th><th>Sedang</th><th>Versi aplikasi</th><th>Kabar terakhir</th></tr></thead>
-      <tbody>${robots.map(robotRow).join('')}</tbody>
-    </table>` : `<p class="empty">Belum ada robot. ${me.role === 'staff' ? 'Minta pengelola mall menambahkannya.' : 'Tambahkan robot di Pengaturan, lalu isi tokennya di aplikasi robot.'}</p>`}`;
+  renderFleet();
+  if (drawerFor?.kind === 'robot') updateRobotDrawer();
 }
 
-function robotRow(r) {
+// ---------- overview: fleet board ----------
+
+const lastState = new Map(); // robot id -> state key, so a bay whose state changed flashes once
+
+/** What a robot is doing, worded for people. Shared by the fleet tiles and the robot detail panel. */
+function robotState(r) {
   const s = r.status || {};
-  return `<tr class="${r.online ? '' : 'off'}">
-    <td class="lead"><span class="robot-name">${esc(r.name)}</span>${isAdmin() ? `<br><span class="muted">${esc(r.mall_name)}</span>` : ''}</td>
-    <td data-label="Status"><span class="state ${r.online ? 'on' : 'off'}">${r.online ? 'Online' : 'Offline'}</span>
-      ${r.online && s.connected === false ? '<br><span class="muted">Aplikasi jalan, tapi tidak terhubung ke robot</span>' : ''}</td>
-    <td data-label="Baterai">${batteryCell(s)}</td>
-    <td data-label="Tombol darurat">${!r.status ? '' : s.emergency ? '<span class="flag">Ditekan</span>' : 'Normal'}</td>
-    <td data-label="Sedang">${!r.status ? '' : s.task ? esc(s.task) : '<span class="muted">Menunggu pengunjung</span>'}</td>
-    <td data-label="Versi aplikasi">${esc(r.app_version ?? '')}</td>
-    <td data-label="Kabar terakhir">${r.last_seen ? `<span title="${esc(fmt(r.last_seen))}">${ago(r.last_seen)}</span>` : 'Belum pernah terhubung'}</td>
-  </tr>`;
+  // the robot app sends 0 until it has a real reading (and always 0 when its SDK is not connected), so 0 means no data, not an empty battery
+  const pct = typeof s.battery === 'number' && s.battery > 0 ? Math.min(100, Math.round(s.battery)) : null;
+  const estop = r.online && s.emergency;
+  const level = pct == null ? '' : pct <= 20 ? 'low' : pct <= 40 ? 'mid' : '';
+  let task = s.task || 'Menunggu pengunjung';
+  if (!r.last_seen) task = 'Belum pernah terhubung. Isi token robot ini di aplikasinya.';
+  else if (!r.online) task = `Kabar terakhir ${ago(r.last_seen)}. Periksa daya dan Wi-Fi robot.`;
+  else if (s.connected === false) task = 'Aplikasi jalan, tapi tidak terhubung ke robot.';
+  const battery = pct == null ? 'Belum ada data baterai' : `Baterai ${pct}%${s.charging ? ', sedang mengisi' : ''}`;
+  return { pct, estop, level, task, battery };
 }
 
-function batteryCell(s) {
-  if (typeof s.battery !== 'number' || s.battery < 0) return '<span class="muted">Tidak diketahui</span>';
-  const pct = Math.min(100, Math.round(s.battery));
-  const cls = pct <= 20 ? 'low' : pct <= 40 ? 'mid' : '';
-  return `<span class="battery"><span class="meter ${cls}" aria-hidden="true"><i style="width:${pct}%"></i></span>
-    <span>${pct}%${s.charging ? ', mengisi' : ''}</span></span>`;
+function renderFleet() {
+  const online = robots.filter((r) => r.online).length;
+  $('#fleetSummary').textContent = robots.length ? `${online} dari ${robots.length} online. Offline berarti tidak ada kabar lebih dari 3 menit.` : '';
+  if (!robots.length) {
+    $('#fleet').innerHTML = `<p class="empty">Belum ada robot. ${me.role === 'staff' ? 'Minta pengelola mall menambahkannya.' : 'Tambahkan robot di Pengaturan, lalu isi tokennya di aplikasi robot.'}</p>`;
+    return;
+  }
+  $('#fleet').innerHTML = robots.map((r) => {
+    const s = r.status || {};
+    const { pct, estop, level, task, battery } = robotState(r);
+    const key = `${r.online}|${!!estop}|${level}|${!!s.charging}|${s.task ?? ''}`;
+    const changed = lastState.has(r.id) && lastState.get(r.id) !== key;
+    lastState.set(r.id, key);
+    return `<article data-tone="${r.id % 4}" class="bay ${r.online ? '' : 'off'} ${estop ? 'estop' : ''} ${level} ${changed ? 'changed' : ''}">
+      <div class="bay-head"><h3 class="robot-name"><button class="tile-open" data-robot="${r.id}">${esc(r.name)}<span class="sr">, lihat detail</span></button></h3><span class="state ${r.online ? 'on' : 'off'}">${r.online ? 'Online' : 'Offline'}</span></div>
+      ${isAdmin() ? `<p class="bay-mall">${esc(r.mall_name)}</p>` : ''}
+      ${estop ? '<p class="estop-flag">Tombol darurat ditekan</p>' : ''}
+      <p class="bay-batt"><span class="sr">${battery}</span><span class="big" aria-hidden="true">${pct ?? '–'}</span><span class="unit" aria-hidden="true">${pct == null ? '' : '%'}</span>${pct == null && r.last_seen ? '<span class="note" aria-hidden="true">belum ada data baterai</span>' : s.charging ? '<span class="note" aria-hidden="true">mengisi</span>' : ''}</p>
+      <div class="gauge" aria-hidden="true"><i style="width:${pct ?? 0}%"></i></div>
+      <p class="bay-task">${esc(task)}</p>
+      <p class="bay-meta">${r.app_version ? `Versi ${esc(r.app_version)}` : ''}${r.online ? `, kabar ${ago(r.last_seen)}` : ''}</p>
+    </article>`;
+  }).join('');
 }
+
+// ---------- overview: today vs yesterday, today by hour ----------
+
+let overviewTimer;
+function scheduleOverview() { clearTimeout(overviewTimer); overviewTimer = setTimeout(() => loadOverview().catch(showError), 2000); }
+
+async function loadOverview() {
+  const today = ymd(new Date());
+  const week = withMall(new URLSearchParams({ from: ymd(new Date(Date.now() - 6 * 86400_000)), to: today }));
+  const day = withMall(new URLSearchParams({ from: today, to: today }));
+  const [w, d] = await Promise.all([api(`/api/stats?${week}`), api(`/api/stats?${day}`)]);
+  const days = Array.from({ length: 7 }, (_, i) => ymd(new Date(Date.now() - (6 - i) * 86400_000)));
+  const by = Object.fromEntries(w.daily.map((x) => [x.day, x]));
+  const value = (dayKey, k) => by[dayKey]?.[k] ?? 0;
+  const todayRange = `from=${today}&to=${today}`;
+  // the label and number open today's events of that kind in Riwayat
+  const figure = (k, type, label, c) => {
+    const t = value(days[6], k);
+    const y = value(days[5], k);
+    const diff = t - y;
+    const delta = `Kemarin ${num(y)}<br><b>${diff === 0 ? 'sama' : `Hari ini ${num(Math.abs(diff))} lebih ${diff > 0 ? 'banyak' : 'sedikit'}`}</b>`;
+    const max = Math.max(1, ...days.map((x) => value(x, k)));
+    const bars = days.map((x, i) => `<i style="height:${Math.max(4, (value(x, k) / max) * 100)}%;${i === 6 ? `background:var(${c})` : ''}"
+      data-tip="${esc(`${dayShort(x)}: ${num(value(x, k))} ${label.toLowerCase()}`)}"></i>`).join('');
+    return `<div><button class="fig-open" data-hist="type=${type}&${todayRange}"><span class="label">${label}</span><span class="figure">${num(t)}</span><span class="sr">, lihat di Riwayat</span></button>
+      <span class="delta">${delta}</span>
+      <span class="spark" role="img" aria-label="${esc(`${label} 7 hari terakhir: ${days.map((x) => num(value(x, k))).join(', ')}`)}">${bars}</span></div>`;
+  };
+  const unknownToday = d.unknown_questions.reduce((a, q) => a + q.n, 0);
+  $('#todayFigures').innerHTML = figure('greetings', 'greeting', 'Sapaan', '--s1') + figure('conversations', 'conversation', 'Percakapan', '--s2')
+    + figure('trips', 'trip', 'Pengantaran', '--s3')
+    + `<div><button class="fig-open" data-hist="type=conversation&unknown=1&${todayRange}"><span class="label">Belum terjawab</span><span class="figure">${num(unknownToday)}</span><span class="sr">, lihat di Riwayat</span></button>
+      <span class="delta">${unknownToday ? `Paling sering: “${esc(d.unknown_questions[0].question)}”` : 'Semua pertanyaan hari ini terjawab.'}</span>
+      <a href="#unknown" data-go="stats">Tindak lanjuti di Statistik</a></div>`;
+  $('#hoursToday').innerHTML = hoursChart(d, new Date().getHours(), todayRange);
+}
+
+// ---------- overview: live timeline ----------
+
+let timeline = [];
+
+async function loadTimeline() {
+  timeline = await api(`/api/events?${withMall(new URLSearchParams({ limit: 30 }))}`);
+  renderTimeline();
+}
+
+function upsertTimeline(ev) {
+  const i = timeline.findIndex((t) => t.id === ev.id);
+  if (i >= 0) timeline[i] = ev;
+  else timeline = [ev, ...timeline].slice(0, 30);
+  renderTimeline(i < 0 ? ev.id : null);
+}
+
+function renderTimeline(newId) {
+  const sorted = [...timeline].sort((a, b) => b.at.localeCompare(a.at)); // retried events can arrive late
+  $('#timeline').innerHTML = sorted.length ? sorted.map((e) => {
+    const d = e.data || {};
+    const kind = e.level === 'info' ? `k-${e.type}` : e.ack_at ? '' : `k-${e.level}`;
+    let detail = '';
+    if (e.type === 'conversation') detail = `“${esc(d.question)}”${d.unknown ? '<span class="tag">belum terjawab</span>' : ''}`;
+    else if (e.type === 'trip') detail = `${esc(d.spot)}, ${esc(TRIP_RESULT[d.result] || d.result)}`;
+    else if (e.type !== 'greeting') detail = d.question ? `“${esc(d.question)}”` : esc(e.message);
+    if (e.level !== 'info' && e.ack_at) detail += ` <span class="tag">ditangani ${esc(e.ack_by)}</span>`;
+    return `<li class="${kind} ${e.id === newId ? 'new' : ''}">
+      <time datetime="${esc(e.at)}" title="${esc(fmt(e.at))}">${hm(e.at)}</time>
+      <p class="what"><button class="tl-open" data-event="${e.id}">${esc(typeLabel(e.type))}</button> <span>${esc(e.robot_name)}</span></p>
+      ${detail ? `<p class="detail">${detail}</p>` : ''}
+    </li>`;
+  }).join('') : '<li class="empty">Belum ada aktivitas. Sapaan, percakapan, dan pengantaran muncul di sini begitu terjadi.</li>';
+}
+
+let pendingAnchor = null; // a section to scroll to once the tab it is on has loaded
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('[data-go]');
+  if (!a) return;
+  e.preventDefault();
+  if (drawer.open) drawer.close();
+  pendingAnchor = a.getAttribute('href')?.startsWith('#') ? a.getAttribute('href') : null;
+  showTab(a.dataset.go);
+  if (!pendingAnchor) window.scrollTo(0, 0);
+});
+
+// ---------- wall screen: clock and full screen ----------
+
+function tick() {
+  const d = new Date();
+  $('#clock').innerHTML = `${hm(d)}<small>${d.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long' })}</small>`;
+}
+
+$('#modeBtn').onclick = () => setMode(isDark() ? 'light' : 'dark');
+$('#fullBtn').hidden = !document.fullscreenEnabled;
+$('#fullBtn').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+document.addEventListener('fullscreenchange', () => { $('#fullBtn').textContent = document.fullscreenElement ? 'Keluar layar penuh' : 'Layar penuh'; });
 
 // ---------- alerts ----------
 
@@ -208,6 +334,7 @@ const where = (a) => esc(a.robot_name) + (isAdmin() ? `, ${esc(a.mall_name)}` : 
 
 function renderAlerts() {
   const open = alerts.filter((a) => !a.ack_at);
+  document.body.classList.toggle('has-urgent', open.some((a) => URGENT.has(a.type)));
   const done = alerts.filter((a) => a.ack_at);
   $('#alertCount').hidden = !open.length;
   $('#alertCount').textContent = open.length;
@@ -218,9 +345,10 @@ function renderAlerts() {
       <h2>${URGENT_TITLE[a.type]}</h2>
       <p class="where">${where(a)}, ${ago(a.at)} (pukul ${hm(a.at)})</p>
       ${a.data?.question ? `<blockquote>“${esc(a.data.question)}”</blockquote>` : a.message ? `<p>${esc(a.message)}</p>` : ''}
-      <button data-ack="${a.id}">Tandai ditangani</button>
+      <button data-ack="${a.id}" aria-keyshortcuts="Shift+D">Tandai ditangani</button>
     </div>`).join('');
   fresh.clear();
+  if (drawerFor?.kind === 'robot') updateRobotDrawer();
 
   $('#tab-alerts').innerHTML = `
     <h1>Peringatan</h1>
@@ -234,7 +362,7 @@ function feedItem(a) {
   return `<li class="${a.ack_at ? 'done' : a.level}">
     <p class="time">${hm(a.at)}<small>${dayLabel(a.at)}</small></p>
     <div>
-      <h3>${esc(typeLabel(a.type))}</h3>
+      <h3><button class="link" data-event="${a.id}">${esc(typeLabel(a.type))}</button></h3>
       <p class="where"><span class="level">${LEVELS[a.level]}</span>, ${where(a)}</p>
       ${a.message ? `<p class="msg">${esc(a.message)}</p>` : ''}
       ${a.data?.question ? `<blockquote>“${esc(a.data.question)}”</blockquote>` : ''}
@@ -250,7 +378,11 @@ document.addEventListener('click', async (e) => {
   if (!b) return;
   for (const x of document.querySelectorAll(`[data-ack="${b.dataset.ack}"]`)) x.disabled = true;
   try {
-    upsertAlert(await api(`/api/events/${b.dataset.ack}/ack`, { method: 'POST' }));
+    const ev = await api(`/api/events/${b.dataset.ack}/ack`, { method: 'POST' });
+    upsertAlert(ev);
+    upsertTimeline(ev);
+    if (drawerFor?.kind === 'event' && drawerFor.id === ev.id) renderEventDrawer(ev);
+    toast(`${typeLabel(ev.type)} dari ${ev.robot_name} ditandai ditangani.`);
   } catch (err) { showError(err); b.disabled = false; }
 });
 
@@ -266,12 +398,23 @@ function upsertAlert(ev) {
 
 function connectStream() {
   const es = new EventSource('/api/stream');
-  es.onopen = () => loadAlerts().catch(showError); // catch up on anything missed while disconnected
+  es.onopen = () => Promise.all([loadAlerts(), loadTimeline()]).catch(showError); // catch up on anything missed while disconnected
   es.onmessage = (e) => {
     const msg = JSON.parse(e.data);
     if (msg.kind === 'robot') return scheduleRobots();
+    if (msg.kind === 'questions') { // someone marked an unanswered question as added (or undid it)
+      if (tab === 'stats') loadStats().catch(showError);
+      if (tab === 'overview') scheduleOverview();
+      return;
+    }
     const ev = msg.event;
     if (mallId() && String(ev.mall_id) !== mallId()) return;
+    upsertTimeline(ev);
+    if (drawerFor?.kind === 'robot' && drawerFor.id === ev.robot_id && robotDetail) {
+      robotDetail.events = [ev, ...robotDetail.events.filter((x) => x.id !== ev.id)].slice(0, 15);
+      updateRobotDrawer();
+    }
+    if (['greeting', 'conversation', 'trip'].includes(ev.type) && tab === 'overview') scheduleOverview();
     if (ev.level === 'info') return;
     if (upsertAlert(ev)) notify(ev);
   };
@@ -326,29 +469,139 @@ function showTip(el) {
   tip.style.left = `${Math.min(innerWidth - t.width - 8, Math.max(8, r.left + r.width / 2 - t.width / 2))}px`;
   tip.style.top = `${Math.max(8, r.top - t.height - 8)}px`;
 }
-const onTip = (e) => { const el = e.target.closest?.('[data-tip]'); if (el) showTip(el); else tip.hidden = true; };
+function showTipAt(text, x, y) {
+  tip.textContent = text;
+  tip.hidden = false;
+  const t = tip.getBoundingClientRect();
+  tip.style.left = `${Math.min(innerWidth - t.width - 8, Math.max(8, x - t.width / 2))}px`;
+  tip.style.top = `${Math.max(8, y - t.height - 10)}px`;
+}
+const onTip = (e) => {
+  if (e.target.closest?.('.battery-chart svg')) return; // that chart places its own tooltip
+  const el = e.target.closest?.('[data-tip]');
+  if (el) showTip(el); else tip.hidden = true;
+};
 document.addEventListener('pointerover', onTip);
 document.addEventListener('focusin', onTip);
 document.addEventListener('scroll', () => { tip.hidden = true; }, true);
 
 // ---------- history ----------
 
-$('#historyForm').addEventListener('submit', (e) => { e.preventDefault(); loadHistory().catch(showError); });
+// Filters the form has no control for (set by links from Dashboard, Statistik, and the detail panel). Always shown as removable chips.
+const hx = { types: '', alerts: '', unknown: '', hour: '', spot: '', question: '' };
+const QUICK = [
+  ['Semua', {}],
+  ['Hanya peringatan', { alerts: '1' }],
+  ['Percakapan', { type: 'conversation' }],
+  ['Belum terjawab', { type: 'conversation', unknown: '1' }],
+  ['Pengantaran', { type: 'trip' }],
+  ['Sapaan', { type: 'greeting' }],
+];
+const hf = () => $('#historyForm');
+const defaultFrom = () => ymd(new Date(Date.now() - 6 * 86400_000));
+
+function historyParams() {
+  const p = withMall(new URLSearchParams([...new FormData(hf())].filter(([, v]) => v.trim())));
+  if (hx.types && !p.get('type')) p.set('type', hx.types);
+  for (const k of ['alerts', 'unknown', 'hour', 'spot', 'question']) if (hx[k]) p.set(k, hx[k]);
+  return p;
+}
+
+/** Opens Riwayat with exactly these filters (anything not given is cleared; dates default to the last 7 days). */
+function goHistory(f) {
+  const form = hf();
+  form.q.value = f.q || '';
+  form.robot_id.value = f.robot_id || '';
+  const multi = (f.type || '').includes(',');
+  form.type.value = multi ? '' : f.type || '';
+  form.from.value = f.from || defaultFrom();
+  form.to.value = f.to || ymd(new Date());
+  for (const k of Object.keys(hx)) hx[k] = '';
+  if (multi) hx.types = f.type;
+  for (const k of ['alerts', 'unknown', 'hour', 'spot', 'question']) hx[k] = f[k] || '';
+  if (drawer.open) drawer.close();
+  showTab('history');
+  window.scrollTo(0, 0);
+}
+
+function renderHistoryFilters() {
+  const form = hf();
+  const cur = { type: form.type.value, alerts: hx.alerts, unknown: hx.unknown };
+  $('#quickChips').innerHTML = QUICK.map(([label, f], i) => {
+    const on = (f.type || '') === cur.type && (f.alerts || '') === cur.alerts && (f.unknown || '') === cur.unknown && !hx.types;
+    return `<button type="button" data-quick="${i}" aria-pressed="${on}">${label}</button>`;
+  }).join('');
+  const robot = robots.find((r) => String(r.id) === form.robot_id.value);
+  const chips = [
+    form.q.value.trim() && ['q', `Cari “${form.q.value.trim()}”`],
+    robot && ['robot_id', `Robot: ${robot.name}`],
+    form.type.value && ['type', `Jenis: ${typeLabel(form.type.value)}`],
+    hx.types && ['types', `Jenis: ${hx.types.split(',').map(typeLabel).join(', ')}`],
+    hx.alerts && ['alerts', 'Hanya peringatan'],
+    hx.unknown && ['unknown', 'Belum terjawab'],
+    hx.hour && ['hour', `Jam ${hourLabel(Number(hx.hour))}–${hourLabel(Number(hx.hour) + 1)}`],
+    hx.spot && ['spot', `Tujuan: ${hx.spot}`],
+    hx.question && ['question', `Pertanyaan “${hx.question}”`],
+  ].filter(Boolean);
+  $('#activeFilters').innerHTML = chips.length ? `<span class="muted">Filter aktif:</span>
+    ${chips.map(([k, label]) => `<button type="button" class="filter-chip" data-unfilter="${k}" aria-label="Hapus filter ${esc(label)}">${esc(label)}<span aria-hidden="true">×</span></button>`).join('')}
+    ${chips.length > 1 ? '<button type="button" class="link" data-unfilter="*">Hapus semua filter</button>' : ''}` : '';
+}
+
+document.addEventListener('click', (e) => {
+  const q = e.target.closest('[data-quick]');
+  const u = e.target.closest('[data-unfilter]');
+  if (!q && !u) return;
+  const form = hf();
+  if (q) {
+    const f = QUICK[q.dataset.quick][1];
+    form.type.value = f.type || '';
+    hx.types = '';
+    hx.alerts = f.alerts || '';
+    hx.unknown = f.unknown || '';
+  } else if (u.dataset.unfilter === '*') {
+    goHistory({ from: form.from.value, to: form.to.value });
+    return;
+  } else if (['q', 'robot_id', 'type'].includes(u.dataset.unfilter)) {
+    form[u.dataset.unfilter].value = '';
+  } else {
+    hx[u.dataset.unfilter] = '';
+  }
+  loadHistory().catch(showError);
+});
+
+hf().addEventListener('submit', (e) => { e.preventDefault(); loadHistory().catch(showError); });
+hf().addEventListener('change', (e) => {
+  if (e.target.name === 'type') hx.types = '';
+  if (e.target.name !== 'q') loadHistory().catch(showError);
+});
+let searchTimer;
+hf().q.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadHistory().catch(showError), 350); });
 $('#moreBtn').onclick = () => loadHistory(true).catch(showError);
 
+// a click anywhere on a row opens it, like its time button does
+$('#historyBody').addEventListener('click', (e) => {
+  if (e.target.closest('button, a')) return;
+  e.target.closest('tr')?.querySelector('[data-event]')?.click();
+});
+
+let historyShown = 0;
 async function loadHistory(more = false) {
-  const p = withMall(new URLSearchParams([...new FormData($('#historyForm'))].filter(([, v]) => v)));
+  renderHistoryFilters();
+  const p = historyParams();
   p.set('limit', 100);
   if (more && historyBefore) p.set('before', historyBefore);
   const rows = await api(`/api/events?${p}`);
+  historyShown = more ? historyShown + rows.length : rows.length;
+  $('#historyCount').textContent = historyShown ? `${num(historyShown)}${rows.length === 100 ? '+' : ''} event.` : '';
   const html = rows.map((e) => `<tr class="${e.level}">
-    <td data-label="Waktu">${fmt(e.at)}</td>
+    <td data-label="Waktu"><button class="link" data-event="${e.id}">${fmt(e.at)}</button></td>
     <td data-label="Robot">${esc(e.robot_name)}</td>
     <td data-label="Jenis">${esc(typeLabel(e.type))}${e.level !== 'info' ? `<br><span class="muted">${LEVELS[e.level]}</span>` : ''}</td>
     <td data-label="Isi">${detail(e)}</td>
     <td data-label="Ditangani">${e.ack_at ? esc(e.ack_by) : e.level === 'info' ? '' : '<span class="muted">Belum</span>'}</td></tr>`).join('');
   if (more) $('#historyBody').insertAdjacentHTML('beforeend', html);
-  else $('#historyBody').innerHTML = html || '<tr><td colspan="5" class="empty">Tidak ada event di rentang ini. Ubah filter di atas.</td></tr>';
+  else $('#historyBody').innerHTML = html || '<tr><td colspan="5" class="empty">Tidak ada event yang cocok. Hapus salah satu filter atau perluas rentang tanggal.</td></tr>';
   historyBefore = rows.at(-1)?.id;
   $('#moreBtn').hidden = rows.length < 100;
 }
@@ -382,7 +635,7 @@ function gridLines(max) {
     + '<div class="grid" style="bottom:0;border:0"><span>0</span></div>';
 }
 
-function dailyChart(s, from, to) {
+function dailyChart(s, from, to, extra = '') {
   const days = [];
   for (let t = Date.parse(`${from}T00:00:00Z`); t <= Date.parse(`${to}T00:00:00Z`); t += 86400_000) days.push(new Date(t).toISOString().slice(0, 10));
   const by = Object.fromEntries(s.daily.map((d) => [d.day, d]));
@@ -393,7 +646,7 @@ function dailyChart(s, from, to) {
   const cols = days.map((day) => {
     const d = by[day] || zero;
     const text = `${dayLong(day)}\n${series.map(([k, name]) => `${name}: ${num(d[k])}`).join('\n')}`;
-    return `<div class="col" tabindex="0" data-tip="${esc(text)}" aria-label="${esc(text.replace(/\n/g, ', '))}">
+    return `<div class="col" role="button" tabindex="0" data-hist="from=${day}&to=${day}${extra}" data-tip="${esc(`${text}\nKlik untuk melihat event hari ini`)}" aria-label="${esc(`${text.replace(/\n/g, ', ')}. Lihat di Riwayat`)}">
       ${series.map(([k, , c]) => `<i class="${d[k] ? '' : 'zero'}" style="--c:var(${c});height:${(d[k] / max) * 100}%"></i>`).join('')}</div>`;
   }).join('');
   return `
@@ -405,7 +658,9 @@ function dailyChart(s, from, to) {
     </details>`;
 }
 
-function hoursChart(s) {
+/** With 
+ow (the current hour) the chart emphasises that hour and greys the rest. */
+function hoursChart(s, now, range) {
   const by = Object.fromEntries(s.hours.map((h) => [h.hour, h.n]));
   const used = s.hours.map((h) => h.hour);
   const first = Math.min(8, ...used);
@@ -417,8 +672,8 @@ function hoursChart(s) {
     const n = by[h] || 0;
     const text = `${hourLabel(h)}–${hourLabel(h + 1)}: ${num(n)} sapaan dan percakapan`;
     const pct = (n / max) * 100;
-    return `<div class="col" tabindex="0" data-tip="${esc(text)}" aria-label="${esc(text)}">
-      <i class="${n ? '' : 'zero'}" style="--c:var(--s1);height:${pct}%"></i>
+    return `<div class="col" role="button" tabindex="0" data-hist="type=greeting,conversation&hour=${h}&${range}" data-tip="${esc(`${text}\nKlik untuk melihat event jam ini`)}" aria-label="${esc(`${text}. Lihat di Riwayat`)}">
+      <i class="${n ? '' : 'zero'}" style="--c:var(${now == null || h === now ? '--s1' : '--quiet-bar'});height:${pct}%"></i>
       ${peak && h === peak.hour ? `<span class="peak" style="--h:${pct}%">${num(n)}</span>` : ''}</div>`;
   }).join('');
   return `
@@ -430,14 +685,16 @@ function hoursChart(s) {
     </details>`;
 }
 
-function ranked(rows, nameKey, note, cls = '') {
-  if (!rows.length) return '<p class="empty">Belum ada data di rentang ini.</p>';
+/** A ranked list; each name opens the matching events in Riwayat (hist gives the filter), with optional buttons per row. */
+function ranked(rows, { name, note, cls = '', hist, actions, empty = 'Belum ada data di rentang ini.' }) {
+  if (!rows.length) return `<p class="empty">${empty}</p>`;
   const max = Math.max(...rows.map((r) => r.n));
   return `<ol class="ranked ${cls}">${rows.map((r) => `<li>
-    <span>${esc(r[nameKey])}</span>
+    <span>${hist ? `<button class="link" data-hist="${esc(hist(r))}">${esc(r[name])}</button>` : esc(r[name])}</span>
     <span class="bar" style="width:${(r.n / max) * 100}%" aria-hidden="true"></span>
     <span class="n">${num(r.n)}<span class="sr"> kali</span></span>
-    ${note ? `<small>${note(r)}</small>` : ''}</li>`).join('')}</ol>`;
+    ${note ? `<small>${note(r)}</small>` : ''}
+    ${actions ? `<span class="row-actions">${actions(r)}</span>` : ''}</li>`).join('')}</ol>`;
 }
 
 async function loadStats() {
@@ -447,29 +704,330 @@ async function loadStats() {
   const sum = (k) => s.daily.reduce((a, d) => a + d[k], 0);
   const unknownTotal = s.unknown_questions.reduce((a, q) => a + q.n, 0);
   const range = (d) => new Date(`${d}T00:00:00`).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+  // every link from here keeps the statistics' date range and robot
+  const keep = `&from=${f.from.value}&to=${f.to.value}${f.robot_id.value ? `&robot_id=${f.robot_id.value}` : ''}`;
+  const hq = (q) => new URLSearchParams({ question: q }).toString();
   $('#statsTitle').textContent = `Statistik ${range(f.from.value)} sampai ${range(f.to.value)}`;
   $('#statsBody').innerHTML = `
     <div class="figures">
-      <div><span class="figure">${num(sum('greetings'))}</span>Sapaan</div>
-      <div><span class="figure">${num(sum('conversations'))}</span>Percakapan</div>
-      <div><span class="figure">${num(sum('trips'))}</span>Pengantaran</div>
+      <div><span class="figure">${num(sum('greetings'))}</span><button class="link" data-hist="type=greeting${keep}">Sapaan</button></div>
+      <div><span class="figure">${num(sum('conversations'))}</span><button class="link" data-hist="type=conversation${keep}">Percakapan</button></div>
+      <div><span class="figure">${num(sum('trips'))}</span><button class="link" data-hist="type=trip${keep}">Pengantaran</button></div>
       <div><span class="figure">${num(unknownTotal)}</span><a href="#unknown">Pertanyaan belum terjawab</a></div>
     </div>
     <div class="charts">
-      <section class="section"><div class="section-head"><h2>Per hari</h2></div>${dailyChart(s, f.from.value, f.to.value)}</section>
-      <section class="section"><div class="section-head"><h2>Jam ramai</h2></div>${hoursChart(s)}</section>
+      <section class="section"><div class="section-head"><h2>Per hari</h2></div>${dailyChart(s, f.from.value, f.to.value, keep.replace(/&from=[^&]*&to=[^&]*/, ''))}</section>
+      <section class="section"><div class="section-head"><h2>Jam ramai</h2></div>${hoursChart(s, null, keep.slice(1))}</section>
     </div>
     <section class="section" id="unknown">
       <div class="section-head"><h2>Pertanyaan yang belum bisa dijawab robot</h2>
-        <p>Tambahkan jawabannya ke informasi mall di aplikasi robot supaya pertanyaan ini terjawab lain kali.</p></div>
-      ${ranked(s.unknown_questions, 'question', (q) => `terakhir ditanyakan ${esc(fmt(q.last_at))}`, 'unknown')}
+        <p>Tambahkan jawabannya ke informasi mall di aplikasi robot, lalu tandai di sini supaya daftarnya berkurang. Kalau pertanyaan itu masih belum terjawab setelahnya, pertanyaan itu muncul lagi.</p></div>
+      ${ranked(s.unknown_questions, {
+        name: 'question',
+        cls: 'unknown',
+        empty: 'Tidak ada pertanyaan yang belum terjawab di rentang ini.',
+        note: (q) => `${isAdmin() && !mallId() ? `${esc(q.mall_name)}, ` : ''}terakhir ditanyakan ${esc(fmt(q.last_at))}`,
+        hist: (q) => `type=conversation&unknown=1&${hq(q.question)}${keep}`,
+        actions: (q) => `<button class="small" data-copy="${esc(q.question)}">Salin</button>
+          <button class="small" data-resolve="${q.mall_id}" data-q="${esc(q.question)}">Sudah ditambahkan ke info mall</button>`,
+      })}
+      ${s.resolved_questions.length ? `<details class="resolved"><summary>Sudah ditambahkan ke info mall (${s.resolved_questions.length} terakhir)</summary>
+        <ul>${s.resolved_questions.map((r) => `<li><span>“${esc(r.question)}”<small>${isAdmin() && !mallId() ? `${esc(r.mall_name)}, ` : ''}ditandai ${esc(r.resolved_by)}, ${esc(fmt(r.resolved_at))}</small></span>
+          <button class="small" data-unresolve="${r.mall_id}" data-q="${esc(r.question)}">Batalkan</button></li>`).join('')}</ul></details>` : ''}
     </section>
     <div class="charts pair">
-      <section class="section"><div class="section-head"><h2>Pertanyaan paling sering</h2></div>${ranked(s.top_questions, 'question')}</section>
+      <section class="section"><div class="section-head"><h2>Pertanyaan paling sering</h2></div>
+        ${ranked(s.top_questions, { name: 'question', hist: (q) => `type=conversation&${hq(q.question)}${keep}` })}</section>
       <section class="section"><div class="section-head"><h2>Tujuan pengantaran</h2></div>
-        ${ranked(s.spots, 'spot', (x) => `${num(x.arrived)} sampai, ${num(x.n - x.arrived)} batal atau gagal`)}</section>
+        ${ranked(s.spots, { name: 'spot', hist: (x) => `type=trip&${new URLSearchParams({ spot: x.spot })}${keep}`, note: (x) => `${num(x.arrived)} sampai, ${num(x.n - x.arrived)} batal atau gagal` })}</section>
     </div>`;
+  if (pendingAnchor) { scrollToSection(document.querySelector(pendingAnchor)); pendingAnchor = null; }
 }
+
+/** Scrolls a section into view below whatever is stuck to the top of the screen (top bar, urgent call). */
+function scrollToSection(el) {
+  if (!el) return;
+  el.scrollIntoView();
+  const stuck = [...document.querySelectorAll('.side, #urgent')]
+    .filter((x) => getComputedStyle(x).position === 'sticky' && x.offsetWidth > innerWidth / 2) // not the side rail
+    .map((x) => x.getBoundingClientRect().bottom);
+  if (stuck.length) window.scrollBy(0, -Math.max(...stuck) - 16);
+}
+
+// ---------- unanswered questions: copy, mark as added to the mall info, undo ----------
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); } catch { // the clipboard API needs https or localhost; a LAN address over http falls back
+    const t = Object.assign(document.createElement('textarea'), { value: text });
+    document.body.append(t);
+    t.select();
+    document.execCommand('copy');
+    t.remove();
+  }
+}
+
+async function setResolved(mall, question, resolved) {
+  await api(`/api/questions/${resolved ? 'resolve' : 'unresolve'}`, { method: 'POST', body: { mall_id: Number(mall), question } });
+  if (tab === 'stats') await loadStats();
+  scheduleOverview();
+}
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-copy], [data-resolve], [data-unresolve]');
+  if (!b) return;
+  try {
+    if (b.dataset.copy != null) {
+      await copyText(b.dataset.copy);
+      toast(`Disalin: “${b.dataset.copy}”`);
+    } else if (b.dataset.resolve) {
+      b.disabled = true;
+      b.closest('li')?.classList.add('leaving');
+      const { resolve: mall, q } = b.dataset;
+      await setResolved(mall, q, true);
+      toast(`“${q}” ditandai sudah ditambahkan.`, { label: 'Batalkan', run: () => setResolved(mall, q, false).catch(showError) });
+    } else {
+      b.disabled = true;
+      await setResolved(b.dataset.unresolve, b.dataset.q, false);
+      toast(`“${b.dataset.q}” kembali ke daftar belum terjawab.`);
+    }
+  } catch (err) { showError(err); b.disabled = false; }
+});
+
+// ---------- links into Riwayat, and keyboard use of chart bars ----------
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-hist]');
+  if (el) goHistory(Object.fromEntries(new URLSearchParams(el.dataset.hist)));
+});
+document.addEventListener('keydown', (e) => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('[role="button"][data-hist]')) { e.preventDefault(); e.target.click(); }
+});
+
+// ---------- toast ----------
+
+let toastTimer;
+function toast(text, action) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(text)}</span>${action ? `<button>${esc(action.label)}</button>` : ''}`;
+  if (action) t.querySelector('button').onclick = () => { t.innerHTML = ''; action.run(); };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.innerHTML = ''; }, action ? 10_000 : 3500);
+}
+
+// ---------- detail panel (robot or event) ----------
+
+const drawer = $('#drawer');
+let drawerFor = null; // { kind: 'robot' | 'event' | 'keys', id }
+let robotDetail = null;
+
+function openDrawer(what, title, sub, html) {
+  drawerFor = what;
+  $('#drawerTitle').textContent = title;
+  $('#drawerSub').innerHTML = sub;
+  $('#drawerBody').innerHTML = html;
+  $('#drawerBody').scrollTop = 0;
+  tip.hidden = true;
+  if (!drawer.open) drawer.showModal();
+}
+drawer.addEventListener('close', () => { drawerFor = null; robotDetail = null; tip.hidden = true; });
+drawer.addEventListener('click', (e) => { if (e.target === drawer || e.target.closest('[data-close]')) drawer.close(); }); // backdrop or Tutup
+
+document.addEventListener('click', (e) => {
+  const r = e.target.closest('[data-robot]');
+  const ev = e.target.closest('[data-event]');
+  if (r) openRobot(Number(r.dataset.robot)).catch(showError);
+  else if (ev) openEvent(Number(ev.dataset.event)).catch(showError);
+});
+
+async function openRobot(id) {
+  const r = robots.find((x) => x.id === id);
+  if (!r) return;
+  const today = ymd(new Date());
+  const [events, todayStats, battery] = await Promise.all([
+    api(`/api/events?${new URLSearchParams({ robot_id: id, limit: 15 })}`),
+    api(`/api/stats?${new URLSearchParams({ robot_id: id, from: today, to: today })}`),
+    api(`/api/robots/${id}/battery?hours=24`),
+  ]);
+  robotDetail = { id, events, todayStats, battery };
+  openDrawer({ kind: 'robot', id }, r.name, '', `
+    <dl id="robotFacts" class="facts"></dl>
+    <section><h3>Baterai 24 jam terakhir</h3>${batteryChart(battery)}</section>
+    <section><h3>Hari ini</h3>${robotToday(id, todayStats)}</section>
+    <section id="robotAlerts"></section>
+    <section><h3>Aktivitas terakhir</h3><ol id="robotActivity" class="mini-list"></ol>
+      <div class="drawer-actions"><button data-hist="robot_id=${id}">Lihat semua riwayat robot ini</button></div></section>`);
+  updateRobotDrawer();
+}
+
+/** Refreshes only the live parts of the open robot panel, so focus and scroll stay put. */
+function updateRobotDrawer() {
+  const r = robots.find((x) => x.id === drawerFor?.id);
+  if (!r || !robotDetail || !$('#robotFacts')) return;
+  const s = r.status || {};
+  const st = robotState(r);
+  $('#drawerSub').innerHTML = `<span class="state ${r.online ? 'on' : 'off'}">${r.online ? 'Online' : 'Offline'}</span>${isAdmin() ? ` ${esc(r.mall_name)}` : ''}`;
+  const yesNo = (v, yes, no) => (r.online && typeof v === 'boolean' ? (v ? yes : no) : 'Tidak diketahui');
+  $('#robotFacts').innerHTML = [
+    ['Baterai', st.pct == null ? 'Belum ada data' : `${st.pct}%${s.charging ? ', sedang mengisi' : ''}`],
+    ['Kabar terakhir', r.last_seen ? `${ago(r.last_seen)}` : 'Belum pernah'],
+    ['Sedang', st.task, 'wide'],
+    ['Terhubung ke robot', yesNo(s.connected, 'Ya', 'Tidak')],
+    ['Tombol darurat', yesNo(s.emergency, 'Ditekan', 'Tidak ditekan')],
+    ['Versi aplikasi', r.app_version || '–'],
+    ['ID perangkat', r.device_id || '–'],
+  ].map(([k, v, cls]) => `<div class="${cls || ''}"><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('');
+  const open = alerts.filter((a) => a.robot_id === r.id && !a.ack_at);
+  $('#robotAlerts').innerHTML = open.length ? `<h3>Perlu ditangani</h3><ol class="feed">${open.map(feedItem).join('')}</ol>` : '';
+  $('#robotActivity').innerHTML = robotDetail.events.length ? robotDetail.events.map((e) => `<li>
+    <button class="link" data-event="${e.id}"><time datetime="${esc(e.at)}">${dayLabel(e.at) === 'Hari ini' ? '' : `${dayLabel(e.at)} `}${hm(e.at)}</time> ${esc(typeLabel(e.type))}</button>
+    <span class="muted">${eventSummary(e)}</span></li>`).join('') : '<li class="empty">Belum ada aktivitas.</li>';
+}
+
+function robotToday(id, s) {
+  const today = ymd(new Date());
+  const d = s.daily[0] || { greetings: 0, conversations: 0, trips: 0 };
+  const unknown = s.unknown_questions.reduce((a, q) => a + q.n, 0);
+  const base = `robot_id=${id}&from=${today}&to=${today}`;
+  return `<div class="mini-figs">${[
+    ['Sapaan', d.greetings, 'type=greeting'], ['Percakapan', d.conversations, 'type=conversation'],
+    ['Pengantaran', d.trips, 'type=trip'], ['Belum terjawab', unknown, 'type=conversation&unknown=1'],
+  ].map(([label, n, f]) => `<button data-hist="${f}&${base}"><b>${num(n)}</b>${label}</button>`).join('')}</div>`;
+}
+
+/** One line of what an event was about, as plain escaped text. */
+function eventSummary(e) {
+  const d = e.data || {};
+  if (e.type === 'conversation') return `“${esc(d.question)}”${d.unknown ? ', belum terjawab' : ''}`;
+  if (e.type === 'trip') return `${esc(d.spot)}, ${esc(TRIP_RESULT[d.result] || d.result)}`;
+  if (e.type === 'greeting') return '';
+  return d.question ? `“${esc(d.question)}”` : esc(e.message);
+}
+
+/** Battery over the last 24 hours as a line; gaps over 15 minutes (robot off or offline) break the line. */
+function batteryChart(samples) {
+  if (samples.length < 2) {
+    return '<p class="empty">Grafik muncul setelah robot mengirim status baterai beberapa kali (satu titik tiap 5 menit). Robot yang belum terhubung ke SDK tidak mengirim baterai.</p>';
+  }
+  const W = 480, H = 150, L = 34, R = 10, T = 10, B = 22;
+  const t1 = Date.now(), t0 = t1 - 24 * 3600_000;
+  const x = (at) => L + ((Date.parse(at) - t0) / (t1 - t0)) * (W - L - R);
+  const y = (b) => T + (1 - b / 100) * (H - T - B);
+  let d = '';
+  samples.forEach((s, i) => {
+    const gap = i === 0 || Date.parse(s.at) - Date.parse(samples[i - 1].at) > 15 * 60_000;
+    d += `${gap ? 'M' : 'L'}${x(s.at).toFixed(1)} ${y(s.battery).toFixed(1)}`;
+  });
+  const last = samples.at(-1);
+  const low = Math.min(...samples.map((s) => s.battery));
+  const ticks = [0, 6, 12, 18, 24].map((h) => t0 + h * 3600_000);
+  const points = samples.map((s) => [Number(x(s.at).toFixed(1)), Number(y(s.battery).toFixed(1)), `${hm(s.at)}: ${s.battery}%${s.charging ? ', mengisi' : ''}`]);
+  return `<figure class="battery-chart">
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(`Baterai 24 jam terakhir: sekarang ${last.battery}%, terendah ${low}%. Detailnya ada di tabel di bawah.`)}" data-points="${esc(JSON.stringify(points))}">
+      ${[0, 50, 100].map((v) => `<line class="gridline" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('')}
+      <line class="lowline" x1="${L}" x2="${W - R}" y1="${y(20)}" y2="${y(20)}"/>
+      ${ticks.map((t, i) => `<text class="axis" x="${x(new Date(t).toISOString())}" y="${H - 5}" text-anchor="${i === 0 ? 'start' : i === ticks.length - 1 ? 'end' : 'middle'}">${hm(new Date(t))}</text>`).join('')}
+      <path class="line" d="${d}"/>
+      <circle class="now" cx="${x(last.at)}" cy="${y(last.battery)}" r="4"/>
+      <circle class="hover" r="5" cx="-20" cy="-20"/>
+    </svg>
+    <figcaption class="muted">Garis putus-putus: batas baterai lemah (20%). Sekarang ${last.battery}%, terendah ${low}%.</figcaption>
+    <details class="table-view"><summary>Lihat sebagai tabel</summary>
+      ${table(['Waktu', 'Baterai', 'Mengisi'], samples.map((s) => [hm(s.at), `${s.battery}%`, s.charging ? 'Ya' : 'Tidak']))}
+    </details></figure>`;
+}
+
+document.addEventListener('pointermove', (e) => {
+  const svg = e.target.closest?.('.battery-chart svg');
+  if (!svg) return;
+  const pts = JSON.parse(svg.dataset.points);
+  const box = svg.getBoundingClientRect();
+  const vx = ((e.clientX - box.left) / box.width) * svg.viewBox.baseVal.width;
+  const p = pts.reduce((a, b) => (Math.abs(b[0] - vx) < Math.abs(a[0] - vx) ? b : a));
+  const dot = svg.querySelector('.hover');
+  dot.setAttribute('cx', p[0]);
+  dot.setAttribute('cy', p[1]);
+  const scale = box.width / svg.viewBox.baseVal.width;
+  showTipAt(p[2], box.left + p[0] * scale, box.top + p[1] * scale);
+});
+document.addEventListener('pointerout', (e) => {
+  if (e.target.closest?.('.battery-chart svg') && !e.relatedTarget?.closest?.('.battery-chart svg')) {
+    tip.hidden = true;
+    e.target.closest('.battery-chart svg').querySelector('.hover')?.setAttribute('cx', -20);
+  }
+});
+
+async function openEvent(id) {
+  renderEventDrawer(await api(`/api/events/${id}`));
+}
+
+function renderEventDrawer(e) {
+  const d = e.data || {};
+  const rows = [
+    ['Waktu', `${fmt(e.at)} (${ago(e.at)})`],
+    ['Robot', `<button class="link" data-robot="${e.robot_id}">${esc(e.robot_name)}</button>`],
+    ...(isAdmin() ? [['Mall', esc(e.mall_name)]] : []),
+  ];
+  if (e.type === 'conversation') {
+    rows.push(['Pertanyaan', `“${esc(d.question)}”`, 'wide'], ['Jawaban robot', esc(d.answer) || '–', 'wide'],
+      ['Status', d.unknown ? 'Belum bisa dijawab robot' : 'Terjawab'], ['Cara bertanya', d.channel === 'typed' ? 'Diketik' : 'Suara']);
+    if (d.guide_to) rows.push(['Diantar ke', esc(d.guide_to)]);
+    if (d.staff) rows.push(['Petugas dipanggil', esc(d.staff)]);
+  } else if (e.type === 'trip') {
+    rows.push(['Tujuan', esc(d.spot)], ['Hasil', esc(TRIP_RESULT[d.result] || d.result)]);
+  } else if (e.type !== 'greeting') {
+    if (e.message) rows.push(['Pesan', esc(e.message), 'wide']);
+    if (d.question) rows.push(['Kata pengunjung', `“${esc(d.question)}”`, 'wide']);
+  }
+  if (e.level !== 'info') rows.push(['Penanganan', e.ack_at ? `Ditangani ${esc(e.ack_by)}, ${esc(fmt(e.ack_at))}` : 'Belum ditangani', 'wide']);
+
+  const actions = [];
+  if (e.level !== 'info' && !e.ack_at) actions.push(`<button class="primary" data-ack="${e.id}">Tandai ditangani</button>`);
+  if (d.question) actions.push(`<button data-copy="${esc(d.question)}">Salin pertanyaan</button>`);
+  if (e.type === 'conversation' && d.unknown) actions.push(`<button data-resolve="${e.mall_id}" data-q="${esc(d.question)}">Sudah ditambahkan ke info mall</button>`);
+  if (e.type === 'conversation' && d.question) actions.push(`<button data-hist="${esc(`type=conversation&${new URLSearchParams({ question: d.question })}&from=${defaultFrom()}`)}">Percakapan lain dengan pertanyaan ini</button>`);
+  if (e.type === 'trip' && d.spot) actions.push(`<button data-hist="${esc(`type=trip&${new URLSearchParams({ spot: d.spot })}`)}">Pengantaran lain ke tujuan ini</button>`);
+  actions.push(`<button data-hist="robot_id=${e.robot_id}">Riwayat robot ini</button>`);
+
+  openDrawer({ kind: 'event', id: e.id }, typeLabel(e.type), e.level === 'info' ? '' : `<span class="level-tag ${e.level}">${LEVELS[e.level]}</span>`, `
+    <dl class="facts">${rows.map(([k, v, cls]) => `<div class="${cls || ''}"><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
+    <div class="drawer-actions">${actions.join('')}</div>
+    <details class="raw"><summary>Data mentah dari robot</summary><pre>${esc(JSON.stringify({ type: e.type, level: e.level, message: e.message, at: e.at, data: d }, null, 2))}</pre></details>`);
+}
+
+// ---------- keyboard shortcuts ----------
+
+const KEYS = [
+  ['1 sampai 5', 'Pindah ke Dashboard, Peringatan, Riwayat, Statistik, atau Pengaturan'],
+  ['/', 'Cari di Riwayat'],
+  ['Shift + D', 'Tandai panggilan mendesak teratas sudah ditangani'],
+  ['?', 'Tampilkan daftar pintasan ini'],
+  ['Esc', 'Tutup panel detail'],
+];
+const TAB_ORDER = ['overview', 'alerts', 'history', 'stats', 'settings'];
+document.addEventListener('click', (e) => { if (e.target.closest('[data-keys]')) showKeys(); });
+
+function showKeys() {
+  openDrawer({ kind: 'keys' }, 'Pintasan keyboard', '', `<dl class="keys">${KEYS.map(([k, v]) => `<div><dt>${k.split(' ').map((x) => (/^(sampai|\+)$/.test(x) ? ` ${x} ` : `<kbd>${esc(x)}</kbd>`)).join('')}</dt><dd>${v}</dd></div>`).join('')}</dl>
+    <p class="muted">Pintasan tidak aktif saat sedang mengetik di kolom isian.</p>`);
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || $('#main').hidden || drawer.open) return;
+  if (e.target.closest?.('input, select, textarea, [contenteditable]')) return;
+  if (/^[1-5]$/.test(e.key)) {
+    showTab(TAB_ORDER[Number(e.key) - 1]);
+    window.scrollTo(0, 0);
+  } else if (e.key === '/') {
+    e.preventDefault();
+    showTab('history');
+    hf().q.focus();
+  } else if (e.key === 'D' && e.shiftKey) {
+    const top = $('#urgent [data-ack]');
+    if (top) top.click(); else toast('Tidak ada panggilan mendesak yang perlu ditangani.');
+  } else if (e.key === '?') {
+    showKeys();
+  }
+});
 
 // ---------- settings ----------
 
@@ -520,6 +1078,12 @@ async function renderSettings() {
       </form>
       ${malls.length ? table(['Nama', 'Zona waktu'], malls.map((m) => [esc(m.name), ZONES[m.utc_offset]])) : ''}
     </section>` : ''}
+    <section class="section">
+      <div class="section-head"><h2>Tampilan</h2><p>Gaya tampilan dashboard. Hanya berlaku di browser ini.</p></div>
+      <label>Gaya <select id="styleSelect">${Object.entries(STYLES).map(([k, v]) => `<option value="${k}" ${document.documentElement.dataset.style === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <p><button type="button" data-keys>Lihat pintasan keyboard</button></p>
+      <label>Mode <select id="modeSelect">${Object.entries(MODES).map(([k, v]) => `<option value="${k}" ${(document.documentElement.dataset.mode || 'auto') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    </section>
     <section class="section">
       <div class="section-head"><h2>Ganti kata sandi</h2></div>
       <form id="pwForm" class="filters">
@@ -581,6 +1145,13 @@ document.addEventListener('click', async (e) => {
       await renderSettings();
     }
   } catch (err) { showError(err); }
+});
+
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'modeSelect') return setMode(e.target.value);
+  if (e.target.id !== 'styleSelect') return;
+  document.documentElement.dataset.style = e.target.value;
+  localStorage.setItem('timo-style', e.target.value);
 });
 
 boot();

@@ -20,6 +20,9 @@ const SESSION_DAYS = 30;
 const LOGIN_WINDOW_MS = 15 * 60_000;
 const OFF = "(m.utc_offset || ' minutes')"; // shifts UTC to the mall's local time in SQLite date functions
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const BATTERY_DAYS = 7;
+const BATTERY_EVERY_MS = 5 * 60_000;
+const QKEY = "lower(trim(json_extract(e.data, '$.question')))"; // how questions are grouped: "Di mana toilet? " = "di mana toilet?"
 const EVENT_SELECT = `SELECT e.id, e.robot_id, r.name AS robot_name, e.mall_id, m.name AS mall_name, e.type, e.level,
   e.message, e.data, e.at, e.ack_by, e.ack_at FROM events e JOIN robots r ON r.id = e.robot_id JOIN malls m ON m.id = e.mall_id`;
 
@@ -62,6 +65,7 @@ export function createApp(db, { retentionDays = 365 } = {}) {
   function cleanup() {
     db.prepare('DELETE FROM events WHERE at < ?').run(new Date(Date.now() - retentionDays * 86400_000).toISOString());
     db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now());
+    db.prepare('DELETE FROM battery_samples WHERE at < ?').run(new Date(Date.now() - BATTERY_DAYS * 86400_000).toISOString());
     loginFails.clear();
   }
 
@@ -95,6 +99,14 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     if (type === 'heartbeat') { // status only; 1440 a day per robot would bury the history
       const version = typeof data.app_version === 'string' ? data.app_version.slice(0, 32) : null;
       db.prepare('UPDATE robots SET status = ?, app_version = COALESCE(?, app_version) WHERE id = ?').run(JSON.stringify(data), version, robot.id);
+      // battery 0 means "no reading yet" in the app contract, so it is not a sample
+      if (typeof data.battery === 'number' && data.battery > 0) {
+        const last = db.prepare('SELECT MAX(at) AS at FROM battery_samples WHERE robot_id = ?').get(robot.id).at;
+        if (!last || Date.parse(received) - Date.parse(last) >= BATTERY_EVERY_MS) {
+          db.prepare('INSERT INTO battery_samples (robot_id, at, battery, charging) VALUES (?, ?, ?, ?)')
+            .run(robot.id, received, Math.min(100, Math.round(data.battery)), data.charging ? 1 : 0);
+        }
+      }
       broadcast(robot.mall_id, { kind: 'robot', robot_id: robot.id });
       return send(res, 200, { ok: true });
     }
@@ -146,8 +158,28 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     const mall = scopeMall(user, q.get('mall_id'));
     if (mall != null) { w.push('e.mall_id = ?'); p.push(mall); }
     if (q.get('robot_id')) { w.push('e.robot_id = ?'); p.push(Number(q.get('robot_id'))); }
-    if (q.get('type')) { w.push('e.type = ?'); p.push(q.get('type')); }
+    if (q.get('type')) { // one type, or several separated by commas
+      const types = q.get('type').split(',').filter(Boolean).slice(0, 20);
+      w.push(`e.type IN (${types.map(() => '?').join(', ')})`);
+      p.push(...types);
+    }
     if (q.get('alerts')) w.push("e.level <> 'info'");
+    if (q.get('unknown')) w.push("json_extract(e.data, '$.unknown') = 1");
+    if (q.get('spot')) { w.push("json_extract(e.data, '$.spot') = ?"); p.push(q.get('spot')); }
+    if (q.get('question')) { w.push(`${QKEY} = lower(trim(?))`); p.push(q.get('question')); }
+    if (q.get('hour')) {
+      const h = Number(q.get('hour'));
+      if (!Number.isInteger(h) || h < 0 || h > 23) fail(400, 'Jam tidak valid');
+      w.push(`CAST(strftime('%H', e.at, ${OFF}) AS INTEGER) = ?`);
+      p.push(h);
+    }
+    const term = (q.get('q') || '').trim().slice(0, 100);
+    if (term) {
+      const like = `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      w.push(`(${['e.message', "json_extract(e.data, '$.question')", "json_extract(e.data, '$.answer')", "json_extract(e.data, '$.spot')"]
+        .map((c) => `${c} LIKE ? ESCAPE '\\'`).join(' OR ')})`);
+      p.push(like, like, like, like);
+    }
     for (const [key, op, pad] of [['from', '>=', -1], ['to', '<=', 2]]) {
       const day = q.get(key);
       if (!day) continue;
@@ -171,8 +203,13 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     const { where, params } = eventWhere(user, q);
     const W = `FROM events e JOIN malls m ON m.id = e.mall_id ${where ? `${where} AND` : 'WHERE'}`;
     const all = (sql) => db.prepare(sql).all(...params);
-    const Q = "lower(trim(json_extract(e.data, '$.question')))";
+    const Q = QKEY;
     const SPOT = "json_extract(e.data, '$.spot')";
+    // per mall, because each mall adds the answer to its own robots' info; asks before it was resolved no longer count
+    const UNKNOWN = `FROM events e JOIN malls m ON m.id = e.mall_id
+      LEFT JOIN resolved_questions rq ON rq.mall_id = e.mall_id AND rq.question = ${Q} ${where ? `${where} AND` : 'WHERE'}
+      (rq.resolved_at IS NULL OR e.at > rq.resolved_at) AND`;
+    const mall = scopeMall(user, q.get('mall_id'));
     return {
       daily: all(`SELECT date(e.at, ${OFF}) AS day, SUM(e.type = 'greeting') AS greetings, SUM(e.type = 'conversation') AS conversations,
         SUM(e.type = 'trip') AS trips ${W} e.type IN ('greeting', 'conversation', 'trip') GROUP BY day ORDER BY day`),
@@ -180,8 +217,12 @@ export function createApp(db, { retentionDays = 365 } = {}) {
         ${W} e.type IN ('greeting', 'conversation') GROUP BY hour ORDER BY hour`),
       top_questions: all(`SELECT ${Q} AS question, COUNT(*) AS n, MAX(e.at) AS last_at
         ${W} e.type = 'conversation' AND ${Q} <> '' GROUP BY 1 ORDER BY n DESC, last_at DESC LIMIT 20`),
-      unknown_questions: all(`SELECT ${Q} AS question, COUNT(*) AS n, MAX(e.at) AS last_at
-        ${W} e.type = 'conversation' AND json_extract(e.data, '$.unknown') = 1 AND ${Q} <> '' GROUP BY 1 ORDER BY n DESC, last_at DESC LIMIT 50`),
+      unknown_questions: all(`SELECT e.mall_id, m.name AS mall_name, ${Q} AS question, COUNT(*) AS n, MAX(e.at) AS last_at
+        ${UNKNOWN} e.type = 'conversation' AND json_extract(e.data, '$.unknown') = 1 AND ${Q} <> ''
+        GROUP BY e.mall_id, 3 ORDER BY n DESC, last_at DESC LIMIT 50`),
+      resolved_questions: db.prepare(`SELECT rq.mall_id, m.name AS mall_name, rq.question, rq.resolved_by, rq.resolved_at
+        FROM resolved_questions rq JOIN malls m ON m.id = rq.mall_id ${mall == null ? '' : 'WHERE rq.mall_id = ?'}
+        ORDER BY rq.resolved_at DESC LIMIT 30`).all(...(mall == null ? [] : [mall])),
       spots: all(`SELECT ${SPOT} AS spot, COUNT(*) AS n, SUM(json_extract(e.data, '$.result') = 'arrived') AS arrived
         ${W} e.type = 'trip' AND ${SPOT} IS NOT NULL GROUP BY 1 ORDER BY n DESC LIMIT 20`),
     };
@@ -283,7 +324,37 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       return send(res, 200, { ok: true });
     }
 
+    if ((m = /^\/api\/robots\/(\d+)\/battery$/.exec(path)) && M === 'GET') {
+      const robot = db.prepare('SELECT id, mall_id FROM robots WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Robot tidak ditemukan');
+      checkMall(user, robot.mall_id);
+      const hours = Math.min(Math.max(Number(q.get('hours')) || 24, 1), BATTERY_DAYS * 24);
+      return send(res, 200, db.prepare('SELECT at, battery, charging FROM battery_samples WHERE robot_id = ? AND at >= ? ORDER BY at')
+        .all(robot.id, new Date(Date.now() - hours * 3600_000).toISOString()).map((r) => ({ ...r, charging: !!r.charging })));
+    }
+
     if (path === '/api/events' && M === 'GET') return send(res, 200, listEvents(user, q));
+    if ((m = /^\/api\/events\/(\d+)$/.exec(path)) && M === 'GET') {
+      const row = db.prepare('SELECT id, mall_id FROM events WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Event tidak ditemukan');
+      checkMall(user, row.mall_id);
+      return send(res, 200, eventById(row.id));
+    }
+    if ((m = /^\/api\/questions\/(resolve|unresolve)$/.exec(path)) && M === 'POST') {
+      const b = await readJson(req, 4096);
+      const mallId = isAdmin(user) ? Number(b.mall_id) : user.mall_id;
+      if (!db.prepare('SELECT 1 FROM malls WHERE id = ?').get(mallId)) fail(400, 'Mall tidak ditemukan');
+      checkMall(user, mallId);
+      const question = String(b.question ?? '').trim().slice(0, 500);
+      if (!question) fail(400, 'Pertanyaan wajib diisi');
+      if (m[1] === 'resolve') {
+        db.prepare(`INSERT INTO resolved_questions (mall_id, question, resolved_by, resolved_at) VALUES (?, lower(trim(?)), ?, ?)
+          ON CONFLICT (mall_id, question) DO UPDATE SET resolved_by = excluded.resolved_by, resolved_at = excluded.resolved_at`)
+          .run(mallId, question, user.name, now());
+      } else {
+        db.prepare('DELETE FROM resolved_questions WHERE mall_id = ? AND question = lower(trim(?))').run(mallId, question);
+      }
+      broadcast(mallId, { kind: 'questions', mall_id: mallId });
+      return send(res, 200, { ok: true });
+    }
     if ((m = /^\/api\/events\/(\d+)\/ack$/.exec(path)) && M === 'POST') {
       const row = db.prepare('SELECT id, mall_id, level, ack_at FROM events WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Event tidak ditemukan');
       checkMall(user, row.mall_id);
