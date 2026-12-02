@@ -3,42 +3,55 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Dashboard Timo</title>
+  <meta name="color-scheme" content="light dark">
+  <title>Timo</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <section id="login" hidden>
-    <form id="loginForm" class="card narrow">
-      <h1>Dashboard Timo</h1>
+  <section id="login" class="login" hidden>
+    <div class="login-board">
+      <p class="wordmark">Timo</p>
+      <p>Status robot dan panggilan pengunjung di mall Anda.</p>
+    </div>
+    <form id="loginForm" class="login-form">
+      <h1>Masuk</h1>
       <label>Email <input name="email" type="email" required autocomplete="username"></label>
       <label>Kata sandi <input name="password" type="password" required autocomplete="current-password"></label>
-      <button>Masuk</button>
+      <button class="primary">Masuk</button>
       <p class="error" id="loginError" role="alert"></p>
     </form>
   </section>
 
-  <section id="main" hidden>
-    <header>
-      <strong>Dashboard Timo</strong>
-      <select id="mallSelect" aria-label="Pilih mall" hidden></select>
-      <nav id="tabs" aria-label="Menu">
+  <div id="main" hidden>
+    <header class="board">
+      <span class="wordmark">Timo</span>
+      <select id="mallSelect" aria-label="Mall yang ditampilkan" hidden></select>
+      <span id="mallName" class="mall-name"></span>
+      <nav id="tabs" aria-label="Halaman">
         <button data-tab="robots">Robot</button>
-        <button data-tab="alerts">Peringatan <span id="alertCount" class="badge" hidden></span></button>
+        <button data-tab="alerts">Peringatan<span id="alertCount" class="count" hidden></span></button>
         <button data-tab="history">Riwayat</button>
         <button data-tab="stats">Statistik</button>
         <button data-tab="settings">Pengaturan</button>
       </nav>
-      <span class="spacer"></span>
-      <button id="notifyBtn" class="secondary">Aktifkan suara &amp; notifikasi</button>
-      <span id="who" class="muted"></span>
-      <button id="logoutBtn" class="secondary">Keluar</button>
+      <div class="me">
+        <button id="notifyBtn" class="sound" aria-pressed="false">Bunyi mati</button>
+        <span id="who"></span>
+        <button id="logoutBtn" class="link">Keluar</button>
+      </div>
     </header>
+
+    <section id="urgent" class="urgent" aria-label="Peringatan mendesak" aria-live="assertive"></section>
 
     <main>
       <p id="error" class="error" role="alert"></p>
+
       <div id="tab-robots" class="tab"></div>
-      <div id="tab-alerts" class="tab" aria-live="polite"></div>
+
+      <div id="tab-alerts" class="tab"></div>
+
       <div id="tab-history" class="tab">
+        <h1>Riwayat event</h1>
         <form id="historyForm" class="filters">
           <label>Robot <select name="robot_id" class="robotSelect"></select></label>
           <label>Jenis <select name="type" id="typeSelect"></select></label>
@@ -46,13 +59,15 @@
           <label>Sampai <input type="date" name="to"></label>
           <button>Tampilkan</button>
         </form>
-        <table>
-          <thead><tr><th>Waktu</th><th>Robot</th><th>Jenis</th><th>Tingkat</th><th>Isi</th><th>Ditangani</th></tr></thead>
+        <table class="rows history">
+          <thead><tr><th>Waktu</th><th>Robot</th><th>Jenis</th><th>Isi</th><th>Ditangani</th></tr></thead>
           <tbody id="historyBody"></tbody>
         </table>
-        <button id="moreBtn" class="secondary" hidden>Muat lagi</button>
+        <button id="moreBtn" hidden>Muat 100 berikutnya</button>
       </div>
+
       <div id="tab-stats" class="tab">
+        <h1 id="statsTitle">Statistik</h1>
         <form id="statsForm" class="filters">
           <label>Robot <select name="robot_id" class="robotSelect"></select></label>
           <label>Dari <input type="date" name="from"></label>
@@ -61,9 +76,11 @@
         </form>
         <div id="statsBody"></div>
       </div>
+
       <div id="tab-settings" class="tab"></div>
     </main>
-  </section>
+  </div>
+  <div id="tip" class="tip" role="tooltip" hidden></div>
   <script src="/app.js"></script>
 </body>
 </html>

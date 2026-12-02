@@ -10,7 +10,12 @@ if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
     console.error('Belum ada pengguna. Jalankan sekali dengan ADMIN_EMAIL dan ADMIN_PASSWORD untuk membuat admin pusat.');
     process.exit(1);
   }
-  createUser(db, { email: ADMIN_EMAIL, name: 'Admin pusat', password: ADMIN_PASSWORD, role: 'admin' });
+  try {
+    createUser(db, { email: ADMIN_EMAIL, name: 'Admin pusat', password: ADMIN_PASSWORD, role: 'admin' });
+  } catch (e) {
+    console.error(`Admin pusat tidak bisa dibuat: ${e.message}. Perbaiki ADMIN_EMAIL/ADMIN_PASSWORD lalu jalankan lagi.`);
+    process.exit(1);
+  }
   console.log(`Admin pusat dibuat: ${ADMIN_EMAIL}`);
 }
 
