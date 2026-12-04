@@ -95,6 +95,10 @@ export function openDb(path) {
   const db = new DatabaseSync(path);
   if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
   db.exec(SCHEMA);
+  // added in v0.6.0 (spot sync); ADD COLUMN keeps existing maps. null = the spots were never stamped (older app)
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('robot_maps') WHERE name = 'spots_updated_at'").get()) {
+    db.exec('ALTER TABLE robot_maps ADD COLUMN spots_updated_at TEXT');
+  }
   return db;
 }
 

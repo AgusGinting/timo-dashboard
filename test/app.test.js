@@ -208,3 +208,85 @@ test('robot map: only the latest is kept, scoped to the mall, pose comes from th
   assert.deepEqual(robot.status.pose, { x: 1.5, y: -0.5, rotation: 90 });
   assert.equal(robot.map_name, 'lantai2');
 });
+
+test('map scale: the shared test vector, both directions, and click → image pixel at any displayed size', async () => {
+  await import('../public/mapmath.js');
+  const { mapToPixel, pixelToMap, clientToImage } = globalThis.MapMath;
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} ≠ ${b}`);
+  const map = { resolution: 0.05, origin: { x: -20.3, y: -15.95 }, width: 800, height: 640 }; // same numbers as the app's MapMathTest
+  const p = mapToPixel(map, 2.74, -4.04);
+  near(p.px, 460.8); near(p.py, 401.8);
+  const w = pixelToMap(map, 460.8, 401.8);
+  near(w.x, 2.74); near(w.y, -4.04);
+  // shown at half size (400×320 CSS px at 100,50) and at double size: the same spot on screen is the same image pixel
+  for (const scale of [0.5, 2]) {
+    const rect = { left: 100, top: 50, width: 800 * scale, height: 640 * scale };
+    const c = clientToImage(map, rect, 100 + 460.8 * scale, 50 + 401.8 * scale);
+    near(c.px, 460.8); near(c.py, 401.8);
+  }
+});
+
+test('spots: robot sync by spots_updated_at, manager edits, staff read-only', async () => {
+  createUser(db, { email: 'staff@x.id', password: 'rahasia123', role: 'staff', mall_id: mallA });
+  const [admin, managerB, staff] = [await loginAs('admin@x.id'), await loginAs('b@x.id'), await loginAs('staff@x.id')];
+  const put = (body, who = admin) => fetch(`${base}/api/robots/${robotA.id}/spots`, { method: 'PUT', headers: { 'Content-Type': 'application/json', ...who }, body: JSON.stringify(body) });
+  const robotGet = async () => (await fetch(`${base}/api/robot/spots`, { headers: robotAuth })).json();
+  const calibrated = { image_png_base64: fakePng(100, 80, 'C'), resolution: 0.05, origin: { x: -1, y: -2, yaw: 0 } }; // x -1..4 m, y -2..2 m
+
+  assert.equal((await post('/api/robot/map', map(), robotAuth)).status, 200); // no scale yet
+  assert.equal((await put({ base_updated_at: null, spots: [] })).status, 409);
+
+  const old = '2020-01-01T00:00:00.000Z';
+  await post('/api/robot/map', map({ ...calibrated, spots_updated_at: old, spots: [{ name: 'Lobi', x: 0, y: 0, rotation: 0, home: true, note: 'pintu utama' }] }), robotAuth);
+  assert.equal((await fetch(`${base}/api/robot/spots`)).status, 401);
+  let r = await robotGet();
+  assert.equal(r.updated_at, old);
+  assert.equal(r.spots[0].note, 'pintu utama');
+
+  const lobi = { name: 'Lobi', x: 0, y: 0, rotation: 0, home: true };
+  const toilet = { name: 'Toilet', x: 2, y: 1, note: 'dekat eskalator' };
+  assert.equal((await put({ base_updated_at: old, spots: [lobi, toilet] }, staff)).status, 403);
+  assert.equal((await put({ base_updated_at: old, spots: [lobi, toilet] }, managerB)).status, 403);
+  assert.equal((await put({ base_updated_at: null, spots: [lobi, toilet] })).status, 409); // based on a stale list
+  for (const bad of [[lobi, { ...toilet, name: 'lobi' }], [lobi, { ...toilet, name: 'x'.repeat(61) }], [lobi, { ...toilet, x: 10 }], [lobi, { ...toilet, home: true }]]) {
+    assert.equal((await put({ base_updated_at: old, spots: bad })).status, 400);
+  }
+  const saved = await put({ base_updated_at: old, spots: [lobi, toilet] });
+  assert.equal(saved.status, 200);
+  const ours = (await saved.json()).updated_at;
+  r = await robotGet();
+  assert.equal(r.updated_at, ours);
+  assert.deepEqual(r.spots.map((s) => [s.name, s.note, s.rotation]), [['Lobi', '', 0], ['Toilet', 'dekat eskalator', 0]]);
+
+  // the robot re-uploads with its older list: our edit stays
+  await post('/api/robot/map', map({ ...calibrated, spots_updated_at: old, spots: [] }), robotAuth);
+  assert.equal((await robotGet()).spots.length, 2);
+  // the robot changed its spots after our edit: theirs win
+  const later = new Date(Date.now() + 60_000).toISOString();
+  await post('/api/robot/map', map({ ...calibrated, spots_updated_at: later, spots: [{ name: 'Musala', x: 1, y: 1 }] }), robotAuth);
+  r = await robotGet();
+  assert.deepEqual([r.updated_at, r.spots.map((s) => s.name)], [later, ['Musala']]);
+  // an older app (no spots_updated_at) always replaces, as before
+  await post('/api/robot/map', map({ ...calibrated, spots: [{ name: 'ATM', x: 1, y: 1 }] }), robotAuth);
+  r = await robotGet();
+  assert.deepEqual([r.updated_at, r.spots.map((s) => s.name)], [null, ['ATM']]);
+  assert.equal((await post('/api/robot/map', map({ spots_updated_at: 'kemarin' }), robotAuth)).status, 400);
+});
+
+test('opening a database from before v0.6.0 adds spots_updated_at and keeps the maps', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { rmSync } = await import('node:fs');
+  const file = join(tmpdir(), `timo-migrate-${process.pid}.db`);
+  const old = new DatabaseSync(file);
+  old.exec(`CREATE TABLE robot_maps (robot_id INTEGER PRIMARY KEY, map_name TEXT, image BLOB NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+    resolution REAL, origin TEXT, spots TEXT NOT NULL, at TEXT NOT NULL, received_at TEXT NOT NULL);
+    INSERT INTO robot_maps VALUES (1, 'lantai1', x'00', 1, 1, NULL, NULL, '[]', 'a', 'b');`);
+  old.close();
+  const migrated = openDb(file);
+  assert.deepEqual({ ...migrated.prepare('SELECT map_name, spots_updated_at FROM robot_maps').get() }, { map_name: 'lantai1', spots_updated_at: null });
+  migrated.close();
+  openDb(file).close(); // a second start does not try to add the column again
+  rmSync(file, { force: true }); rmSync(`${file}-wal`, { force: true }); rmSync(`${file}-shm`, { force: true });
+});

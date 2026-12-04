@@ -96,7 +96,9 @@ Cara dashboard memperlakukan isi event:
 
 Daftar lengkap jenis event ada di `STATUS.md` milik aplikasi robot (bagian "Kontrak data ke dashboard").
 
-**Peta robot** (aplikasi v0.5.0): `POST /api/robot/map` dengan token yang sama, isi JSON sampai 8 MB: `map_name`, `image_png_base64` (PNG), `resolution` dan `origin` (boleh `null`), `spots` (`name`, `x`, `y`, `rotation`, `home`), `at`. Dashboard menyimpan peta terakhir per robot saja. Balasan: `200`, `401` token salah, `400` isi tidak valid (misalnya bukan PNG), `413` lebih dari 8 MB. Ukuran gambar dibaca dari header PNG. Peta tampil di panel detail robot. Pin lokasi dan posisi robot (`pose` dari heartbeat) baru digambar kalau `resolution` dan `origin` terisi. Rumus piksel ada di satu fungsi, `mapToPixel` di `public/app.js`.
+**Peta robot** (aplikasi v0.5.0): `POST /api/robot/map` dengan token yang sama, isi JSON sampai 8 MB: `map_name`, `image_png_base64` (PNG), `resolution` dan `origin` (boleh `null`), `spots` (`name`, `x`, `y`, `rotation`, `home`), `at`. Dashboard menyimpan peta terakhir per robot saja. Balasan: `200`, `401` token salah, `400` isi tidak valid (misalnya bukan PNG), `413` lebih dari 8 MB. Ukuran gambar dibaca dari header PNG. Peta tampil di panel detail robot. Pin lokasi dan posisi robot (`pose` dari heartbeat) baru digambar kalau `resolution` dan `origin` terisi. Rumus skala (`mapToPixel`, `pixelToMap`) ada di `public/mapmath.js`, dipakai browser dan server, sama dengan aplikasi robot.
+
+**Titik lokasi dua arah** (aplikasi v0.6.0): pengelola dan admin bisa menambah, memindah (seret), mengubah, dan menghapus titik di peta, termasuk keterangan untuk AI dan titik tunggu. Petugas hanya bisa melihat. Edit hanya bisa kalau peta punya `resolution` dan `origin`. Robot mengambil titik lewat `GET /api/robot/spots` (token robot) setiap 60 detik dan memakainya kalau `updated_at` lebih baru. Sebaliknya, unggahan peta yang membawa `spots_updated_at` hanya mengganti titik di dashboard kalau lebih baru daripada edit terakhir di dashboard. Aplikasi lama tanpa `spots_updated_at` selalu mengganti.
 
 ## Memakai dashboard
 

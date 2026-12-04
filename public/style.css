@@ -806,7 +806,7 @@ kbd { font: inherit; font-size: .85em; font-weight: 600; border: 1px solid var(-
 /* robot map: the PNG is a light occupancy map, so it always sits on a light backing; in dark mode it is dimmed, not inverted, so walls stay readable */
 .map-meta { font-size: .85rem; margin: -.3rem 0 .6rem; }
 .map-view { margin: 0; }
-.map-view a { position: relative; display: block; background: #fff; border: 1px solid var(--rule); line-height: 0; }
+.map-view .map-frame { position: relative; display: block; background: #fff; border: 1px solid var(--rule); line-height: 0; }
 .map-view img { display: block; width: 100%; height: auto; image-rendering: pixelated; }
 .map-view svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .map-view .pin { fill: #1f63d1; stroke: #fff; }
@@ -814,10 +814,29 @@ kbd { font: inherit; font-size: .85em; font-weight: 600; border: 1px solid var(-
 .map-view .robot-dot circle { fill: #e2571e; stroke: #fff; }
 .map-view .robot-dot line { stroke: #e2571e; stroke-linecap: round; }
 .map-view figcaption { font-size: .85rem; margin-top: .4rem; line-height: 1.45; }
-:root[data-mode="dark"] .map-view a { filter: brightness(.82); }
-@media (prefers-color-scheme: dark) { :root:not([data-mode="light"]) .map-view a { filter: brightness(.82); } }
+:root[data-mode="dark"] .map-view .map-frame { filter: brightness(.82); }
+@media (prefers-color-scheme: dark) { :root:not([data-mode="light"]) .map-view .map-frame { filter: brightness(.82); } }
 .spot-head { font-size: .95rem; margin: 1rem 0 .3rem; }
 .spot-list { list-style: none; margin: 0; padding: 0; }
 .spot-list li { display: flex; justify-content: space-between; gap: 1rem; padding: .45rem 0; border-bottom: 1px solid var(--rule); }
 .spot-list small { white-space: nowrap; font-variant-numeric: tabular-nums; }
-[data-style="ceria"] .map-view a, [data-style="lobi"] .map-view a { border-radius: 16px; overflow: hidden; }
+[data-style="ceria"] .map-view .map-frame, [data-style="lobi"] .map-view .map-frame { border-radius: 16px; overflow: hidden; }
+/* spot editor (managers): the map takes pointer input only while editing */
+.map-tools { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 .6rem; }
+.map-view svg.editable { pointer-events: auto; touch-action: none; cursor: crosshair; }
+.map-view .spot { cursor: grab; }
+.map-view .spot.dragging { cursor: grabbing; opacity: .75; }
+.map-view .hit { fill: transparent; }
+.map-view .draft { fill: rgba(31, 99, 209, .25); stroke: #1f63d1; }
+.spot-note { display: block; white-space: normal !important; margin-top: .15rem; }
+.spot-actions { display: flex; gap: .35rem; flex-shrink: 0; align-self: center; }
+.spot-form { display: grid; gap: .7rem; margin: 1rem 0 0; padding: 1rem; border: 1px solid var(--rule); border-radius: 8px; }
+.spot-form h4 { margin: 0; font-size: 1rem; }
+.spot-form > p { margin: -.4rem 0 0; font-size: .85rem; }
+.spot-form .error { margin: 0; }
+.spot-form .drawer-actions { margin-top: 0; }
+.spot-form textarea { font: inherit; color: inherit; padding: .5rem .6rem; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); resize: vertical; }
+.spot-xy { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+.spot-xy input { min-width: 0; }
+.spot-form .check { display: flex; align-items: flex-start; gap: .5rem; }
+.spot-form .check input { min-height: 0; margin-top: .15rem; }

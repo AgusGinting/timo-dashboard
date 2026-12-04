@@ -2,12 +2,14 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import { now, sha256, newToken, fail, checkPassword, hashPassword, createMall, createUser, createRobot } from './db.js';
+import '../public/mapmath.js'; // defines globalThis.MapMath, the same map scale the browser uses
 
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/mapmath.js': ['mapmath.js', 'text/javascript; charset=utf-8'],
 };
 const SECURITY = {
   'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
@@ -30,6 +32,10 @@ const EVENT_SELECT = `SELECT e.id, e.robot_id, r.name AS robot_name, e.mall_id, 
 
 const isAdmin = (u) => u.role === 'admin';
 const rowEvent = (r) => ({ ...r, data: JSON.parse(r.data) });
+const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+const spotOut = (s, name) => ({ name, x: s.x, y: s.y, rotation: finite(s.rotation) ? s.rotation : 0, home: s.home === true,
+  note: typeof s.note === 'string' ? s.note.trim().slice(0, 500) : '' });
+const readSpots = (json) => JSON.parse(json).map((s) => ({ note: '', ...s })); // spots stored before v0.6.0 have no note
 const shiftDay = (day, n) => new Date(Date.parse(day) + n * 86400_000).toISOString().slice(0, 10);
 
 function send(res, status, body, headers = {}) {
@@ -132,26 +138,38 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     const width = png.readUInt32BE(16);
     const height = png.readUInt32BE(20);
     if (!width || !height || width > 20000 || height > 20000) fail(400, 'Ukuran gambar peta tidak valid');
-    const finite = (v) => typeof v === 'number' && Number.isFinite(v);
     const resolution = b.resolution == null ? null : finite(b.resolution) && b.resolution > 0 ? b.resolution : fail(400, 'resolution tidak valid');
     const o = b.origin;
     const origin = o == null ? null : finite(o.x) && finite(o.y) ? { x: o.x, y: o.y, yaw: finite(o.yaw) ? o.yaw : 0 } : fail(400, 'origin tidak valid');
     if (!Array.isArray(b.spots ?? []) || (b.spots ?? []).length > 500) fail(400, 'spots harus daftar (paling banyak 500)');
     const spots = (b.spots ?? []).map((s) => {
       if (!s || typeof s.name !== 'string' || !s.name.trim() || !finite(s.x) || !finite(s.y)) fail(400, 'Setiap spot butuh name, x, dan y');
-      return { name: s.name.trim().slice(0, 100), x: s.x, y: s.y, rotation: finite(s.rotation) ? s.rotation : 0, home: s.home === true };
+      return spotOut(s, s.name.trim().slice(0, 100));
     });
+    const stamp = b.spots_updated_at == null ? null : Date.parse(b.spots_updated_at);
+    if (Number.isNaN(stamp)) fail(400, 'spots_updated_at tidak valid');
+    // the robot's spots replace ours only if they changed after our last edit; an older app (no stamp) always replaces
+    const cur = db.prepare('SELECT spots, spots_updated_at FROM robot_maps WHERE robot_id = ?').get(robot.id);
+    const robotWins = !cur || stamp === null || !cur.spots_updated_at || stamp > Date.parse(cur.spots_updated_at);
     const received = now();
     const t = Date.parse(b.at);
-    db.prepare(`INSERT INTO robot_maps (robot_id, map_name, image, width, height, resolution, origin, spots, at, received_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (robot_id) DO UPDATE SET map_name = excluded.map_name, image = excluded.image,
+    db.prepare(`INSERT INTO robot_maps (robot_id, map_name, image, width, height, resolution, origin, spots, spots_updated_at, at, received_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (robot_id) DO UPDATE SET map_name = excluded.map_name, image = excluded.image,
       width = excluded.width, height = excluded.height, resolution = excluded.resolution, origin = excluded.origin, spots = excluded.spots,
-      at = excluded.at, received_at = excluded.received_at`)
-      .run(robot.id, typeof b.map_name === 'string' ? b.map_name.slice(0, 100) : null, png, width, height, resolution,
-        origin && JSON.stringify(origin), JSON.stringify(spots), Number.isNaN(t) ? received : new Date(t).toISOString(), received);
+      spots_updated_at = excluded.spots_updated_at, at = excluded.at, received_at = excluded.received_at`)
+      .run(robot.id, typeof b.map_name === 'string' ? b.map_name.slice(0, 100) : null, png, width, height, resolution, origin && JSON.stringify(origin),
+        robotWins ? JSON.stringify(spots) : cur.spots, robotWins ? (stamp === null ? null : new Date(stamp).toISOString()) : cur.spots_updated_at,
+        Number.isNaN(t) ? received : new Date(t).toISOString(), received);
     db.prepare('UPDATE robots SET last_seen = ? WHERE id = ?').run(received, robot.id);
     broadcast(robot.mall_id, { kind: 'map', robot_id: robot.id });
     send(res, 200, { ok: true });
+  }
+
+  /** GET /api/robot/spots: the robot polls this and takes our spots when updated_at is newer than its own. */
+  function robotSpots(req, res) {
+    const robot = robotFromToken(req);
+    const row = db.prepare('SELECT map_name, spots, spots_updated_at FROM robot_maps WHERE robot_id = ?').get(robot.id) ?? fail(404, 'Robot belum mengirim peta');
+    send(res, 200, { map_name: row.map_name, updated_at: row.spots_updated_at, spots: readSpots(row.spots) });
   }
 
   // ---------- users and sessions ----------
@@ -372,9 +390,38 @@ export function createApp(db, { retentionDays = 365 } = {}) {
         res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff' });
         return res.end(row.image);
       }
-      const row = db.prepare('SELECT map_name, width, height, resolution, origin, spots, at, received_at FROM robot_maps WHERE robot_id = ?').get(robot.id)
+      const row = db.prepare('SELECT map_name, width, height, resolution, origin, spots, spots_updated_at, at, received_at FROM robot_maps WHERE robot_id = ?')
+        .get(robot.id) ?? fail(404, 'Robot belum mengirim peta');
+      return send(res, 200, { ...row, origin: row.origin ? JSON.parse(row.origin) : null, spots: readSpots(row.spots) });
+    }
+    // the manager's spot editor sends the whole list; the robot picks it up from GET /api/robot/spots
+    if ((m = /^\/api\/robots\/(\d+)\/spots$/.exec(path)) && M === 'PUT') {
+      requireManager(user);
+      const robot = db.prepare('SELECT id, mall_id FROM robots WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Robot tidak ditemukan');
+      checkMall(user, robot.mall_id);
+      const row = db.prepare('SELECT width, height, resolution, origin, spots_updated_at FROM robot_maps WHERE robot_id = ?').get(robot.id)
         ?? fail(404, 'Robot belum mengirim peta');
-      return send(res, 200, { ...row, origin: row.origin ? JSON.parse(row.origin) : null, spots: JSON.parse(row.spots) });
+      if (row.resolution == null || !row.origin) fail(409, 'Peta ini belum punya skala dari robot, jadi titiknya belum bisa diubah');
+      const b = await readJson(req, 512 * 1024);
+      // whoever saves on top of an older list would silently undo someone else's change (another manager, or the robot)
+      if ((b.base_updated_at ?? null) !== row.spots_updated_at) fail(409, 'Titik di peta ini baru saja diubah di tempat lain. Peta sudah dimuat ulang, silakan ulangi.');
+      if (!Array.isArray(b.spots) || b.spots.length > 500) fail(400, 'spots harus daftar (paling banyak 500)');
+      const map = { ...row, origin: JSON.parse(row.origin) };
+      const names = new Set();
+      const spots = b.spots.map((s) => {
+        const name = typeof s?.name === 'string' ? s.name.trim() : '';
+        if (!name || name.length > 60) fail(400, 'Nama titik wajib diisi, paling panjang 60 karakter');
+        if (names.has(name.toLowerCase())) fail(400, `Nama “${name}” sudah dipakai titik lain`);
+        names.add(name.toLowerCase());
+        if (!finite(s.x) || !finite(s.y)) fail(400, `Posisi “${name}” tidak valid`);
+        if (!MapMath.inside(map, MapMath.mapToPixel(map, s.x, s.y))) fail(400, `“${name}” ada di luar peta`);
+        return spotOut(s, name);
+      });
+      if (spots.filter((s) => s.home).length > 1) fail(400, 'Titik tunggu hanya boleh satu');
+      const at = now();
+      db.prepare('UPDATE robot_maps SET spots = ?, spots_updated_at = ? WHERE robot_id = ?').run(JSON.stringify(spots), at, robot.id);
+      broadcast(robot.mall_id, { kind: 'map', robot_id: robot.id });
+      return send(res, 200, { updated_at: at, spots });
     }
     if ((m = /^\/api\/robots\/(\d+)\/battery$/.exec(path)) && M === 'GET') {
       const robot = db.prepare('SELECT id, mall_id FROM robots WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Robot tidak ditemukan');
@@ -428,6 +475,7 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       const path = url.pathname.replace(/\/{2,}/g, '/');
       if (path === '/api/robot/events' && req.method === 'POST') return await ingest(req, res);
       if (path === '/api/robot/map' && req.method === 'POST') return await ingestMap(req, res);
+      if (path === '/api/robot/spots' && req.method === 'GET') return robotSpots(req, res);
       if (path === '/healthz') return send(res, 200, { ok: true });
       if (path.startsWith('/api/')) return await api(req, res, path, url.searchParams);
       const file = STATIC[path];
