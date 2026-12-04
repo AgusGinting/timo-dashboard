@@ -96,6 +96,8 @@ Cara dashboard memperlakukan isi event:
 
 Daftar lengkap jenis event ada di `STATUS.md` milik aplikasi robot (bagian "Kontrak data ke dashboard").
 
+**Peta robot** (aplikasi v0.5.0): `POST /api/robot/map` dengan token yang sama, isi JSON sampai 8 MB: `map_name`, `image_png_base64` (PNG), `resolution` dan `origin` (boleh `null`), `spots` (`name`, `x`, `y`, `rotation`, `home`), `at`. Dashboard menyimpan peta terakhir per robot saja. Balasan: `200`, `401` token salah, `400` isi tidak valid (misalnya bukan PNG), `413` lebih dari 8 MB. Ukuran gambar dibaca dari header PNG. Peta tampil di panel detail robot. Pin lokasi dan posisi robot (`pose` dari heartbeat) baru digambar kalau `resolution` dan `origin` terisi. Rumus piksel ada di satu fungsi, `mapToPixel` di `public/app.js`.
+
 ## Memakai dashboard
 
 - **Klik apa saja di Dashboard.** Ubin robot membuka panel detail: status, grafik baterai 24 jam, angka hari ini, peringatan, dan aktivitas terakhir. Angka "Hari ini", batang jam ramai, dan item aktivitas membuka Riwayat yang sudah tersaring atau detail event-nya.
@@ -115,6 +117,5 @@ Daftar lengkap jenis event ada di `STATUS.md` milik aplikasi robot (bagian "Kont
 
 - Edit konten dari jauh.
 - Perintah jarak jauh ke robot.
-- Peta posisi robot.
 - Laporan bulanan.
 - Lupa sandi: belum ada tombol reset. Admin lain bisa menghapus akun itu lalu membuatnya lagi.

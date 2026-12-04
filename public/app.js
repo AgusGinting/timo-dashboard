@@ -402,6 +402,18 @@ function connectStream() {
   es.onmessage = (e) => {
     const msg = JSON.parse(e.data);
     if (msg.kind === 'robot') return scheduleRobots();
+    if (msg.kind === 'map') { // a robot uploaded a new map: refresh the open panel's map section
+      scheduleRobots();
+      if (drawerFor?.kind === 'robot' && drawerFor.id === msg.robot_id && robotDetail) {
+        api(`/api/robots/${msg.robot_id}/map`).then((map) => {
+          if (drawerFor?.id !== msg.robot_id || !robotDetail) return;
+          robotDetail.map = map;
+          $('#robotMap').innerHTML = mapSection(robots.find((x) => x.id === msg.robot_id), map);
+          updateRobotDrawer();
+        }).catch(showError);
+      }
+      return;
+    }
     if (msg.kind === 'questions') { // someone marked an unanswered question as added (or undid it)
       if (tab === 'stats') loadStats().catch(showError);
       if (tab === 'overview') scheduleOverview();
@@ -843,14 +855,16 @@ async function openRobot(id) {
   const r = robots.find((x) => x.id === id);
   if (!r) return;
   const today = ymd(new Date());
-  const [events, todayStats, battery] = await Promise.all([
+  const [events, todayStats, battery, map] = await Promise.all([
     api(`/api/events?${new URLSearchParams({ robot_id: id, limit: 15 })}`),
     api(`/api/stats?${new URLSearchParams({ robot_id: id, from: today, to: today })}`),
     api(`/api/robots/${id}/battery?hours=24`),
+    r.map_at ? api(`/api/robots/${id}/map`) : null,
   ]);
-  robotDetail = { id, events, todayStats, battery };
+  robotDetail = { id, events, todayStats, battery, map };
   openDrawer({ kind: 'robot', id }, r.name, '', `
     <dl id="robotFacts" class="facts"></dl>
+    <section id="robotMap">${mapSection(r, map)}</section>
     <section><h3>Baterai 24 jam terakhir</h3>${batteryChart(battery)}</section>
     <section><h3>Hari ini</h3>${robotToday(id, todayStats)}</section>
     <section id="robotAlerts"></section>
@@ -876,11 +890,84 @@ function updateRobotDrawer() {
     ['Versi aplikasi', r.app_version || '–'],
     ['ID perangkat', r.device_id || '–'],
   ].map(([k, v, cls]) => `<div class="${cls || ''}"><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('');
+  if (robotDetail.map && $('#mapMarks')) updateMapMarks(r, robotDetail.map);
   const open = alerts.filter((a) => a.robot_id === r.id && !a.ack_at);
   $('#robotAlerts').innerHTML = open.length ? `<h3>Perlu ditangani</h3><ol class="feed">${open.map(feedItem).join('')}</ol>` : '';
   $('#robotActivity').innerHTML = robotDetail.events.length ? robotDetail.events.map((e) => `<li>
     <button class="link" data-event="${e.id}"><time datetime="${esc(e.at)}">${dayLabel(e.at) === 'Hari ini' ? '' : `${dayLabel(e.at)} `}${hm(e.at)}</time> ${esc(typeLabel(e.type))}</button>
     <span class="muted">${eventSummary(e)}</span></li>`).join('') : '<li class="empty">Belum ada aktivitas.</li>';
+}
+
+// ---------- robot map (uploaded by the robot app, POST /api/robot/map) ----------
+
+/**
+ * Map coordinates (meters) to image pixels: origin is the world position of the bottom-left corner, x right, y up,
+ * grid row 0 drawn at the top, no origin yaw (as AlphaMap does; see D:\timo\re\navboard-protocol.md §6.4).
+ */
+function mapToPixel(map, x, y) {
+  return { px: (x - map.origin.x) / map.resolution, py: map.height - (y - map.origin.y) / map.resolution };
+}
+
+const calibrated = (map) => map.resolution != null && map.origin != null;
+
+function mapSection(r, map) {
+  if (!map) return '<h3>Peta</h3><p class="empty">Robot belum mengirim peta. Peta dikirim aplikasi robot (versi 0.5.0 ke atas) saat tersambung ke robot.</p>';
+  const src = `/api/robots/${r.id}/map.png?v=${encodeURIComponent(map.at)}`;
+  const spots = map.spots.length ? `<ul class="spot-list">${map.spots.map((s) => `<li>
+      <span>${s.home ? '<span aria-hidden="true">★</span> ' : ''}${esc(s.name)}${s.home ? '<span class="tag">titik tunggu</span>' : ''}</span>
+      <small class="muted">x ${num(s.x)} m, y ${num(s.y)} m</small></li>`).join('')}</ul>`
+    : '<p class="empty">Belum ada lokasi tersimpan di peta ini.</p>';
+  return `<h3>Peta${map.map_name ? ` “${esc(map.map_name)}”` : ''}</h3>
+    <p class="muted map-meta">Dikirim robot ${esc(ago(map.at))}. Gambar ${num(map.width)} × ${num(map.height)} piksel.</p>
+    <figure class="map-view">
+      <a href="${src}" target="_blank" rel="noopener" title="Buka peta ukuran penuh">
+        <img src="${src}" width="${map.width}" height="${map.height}" alt="${esc(`Peta ${map.map_name || ''} dari ${r.name}`)}">
+        <svg id="mapMarks" viewBox="0 0 ${map.width} ${map.height}" preserveAspectRatio="none" aria-hidden="true"></svg>
+      </a>
+      <figcaption id="mapNote" class="muted"></figcaption>
+    </figure>
+    <h4 class="spot-head">Lokasi tersimpan (${map.spots.length})</h4>${spots}`;
+}
+
+/** Draws spot pins and the robot (from the latest heartbeat) over the map; only possible once the robot reports resolution and origin. */
+function updateMapMarks(r, map) {
+  const note = $('#mapNote');
+  if (!calibrated(map)) {
+    $('#mapMarks').innerHTML = '';
+    note.textContent = 'Posisi lokasi dan robot belum bisa digambar di peta, karena robot belum mengirim data kalibrasi peta (skala dan titik asal). Daftar lokasinya ada di bawah.';
+    return;
+  }
+  const u = Math.max(map.width, map.height) / 70; // marks keep the same size relative to the image
+  const inside = ({ px, py }) => px >= 0 && py >= 0 && px <= map.width && py <= map.height;
+  const star = (cx, cy, s) => Array.from({ length: 10 }, (_, i) => {
+    const a = (Math.PI / 5) * i - Math.PI / 2;
+    const rr = i % 2 ? s * 0.45 : s;
+    return `${(cx + rr * Math.cos(a)).toFixed(1)},${(cy + rr * Math.sin(a)).toFixed(1)}`;
+  }).join(' ');
+  let marks = map.spots.map((s) => {
+    const p = mapToPixel(map, s.x, s.y);
+    if (!inside(p)) return '';
+    return s.home
+      ? `<polygon class="pin home" points="${star(p.px, p.py, u * 1.3)}" stroke-width="${u / 4}"><title>${esc(s.name)} (titik tunggu)</title></polygon>`
+      : `<circle class="pin" cx="${p.px}" cy="${p.py}" r="${u * 0.75}" stroke-width="${u / 4}"><title>${esc(s.name)}</title></circle>`;
+  }).join('');
+  const pose = r.status?.pose;
+  const sameMap = !r.status?.map_name || !map.map_name || r.status.map_name === map.map_name;
+  let where = '';
+  if (!r.online || !pose) where = 'Posisi robot belum diketahui.';
+  else if (!sameMap) where = `Robot sedang memakai peta lain (“${r.status.map_name}”), jadi posisinya tidak digambar.`;
+  else {
+    const p = mapToPixel(map, pose.x, pose.y);
+    if (!inside(p)) where = 'Posisi robot ada di luar gambar peta.';
+    else {
+      const rad = (-(pose.rotation || 0) * Math.PI) / 180; // rotation is counter-clockwise in the map; y is flipped in the image
+      marks += `<g class="robot-dot"><line x1="${p.px}" y1="${p.py}" x2="${p.px + Math.cos(rad) * u * 2.2}" y2="${p.py + Math.sin(rad) * u * 2.2}" stroke-width="${u / 2.5}"/>
+        <circle cx="${p.px}" cy="${p.py}" r="${u}" stroke-width="${u / 3}"/></g>`;
+      where = 'Titik oranye: posisi robot sekarang, garisnya menunjukkan arah hadap.';
+    }
+  }
+  $('#mapMarks').innerHTML = marks;
+  note.textContent = `Pin biru: lokasi tersimpan, bintang: titik tunggu. ${where}`;
 }
 
 function robotToday(id, s) {

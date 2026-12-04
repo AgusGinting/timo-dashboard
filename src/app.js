@@ -21,6 +21,8 @@ const LOGIN_WINDOW_MS = 15 * 60_000;
 const OFF = "(m.utc_offset || ' minutes')"; // shifts UTC to the mall's local time in SQLite date functions
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const BATTERY_DAYS = 7;
+const MAP_LIMIT = 8 * 1024 * 1024; // contract: a map upload is at most 8 MB
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const BATTERY_EVERY_MS = 5 * 60_000;
 const QKEY = "lower(trim(json_extract(e.data, '$.question')))"; // how questions are grouped: "Di mana toilet? " = "di mana toilet?"
 const EVENT_SELECT = `SELECT e.id, e.robot_id, r.name AS robot_name, e.mall_id, m.name AS mall_name, e.type, e.level,
@@ -36,6 +38,7 @@ function send(res, status, body, headers = {}) {
 }
 
 async function readJson(req, limit = 64 * 1024) {
+  if (Number(req.headers['content-length']) > limit) fail(413, 'Data terlalu besar'); // refuse before reading megabytes
   const chunks = [];
   let size = 0;
   for await (const c of req) {
@@ -78,10 +81,13 @@ export function createApp(db, { retentionDays = 365 } = {}) {
 
   // ---------- robot → dashboard ----------
 
-  async function ingest(req, res) {
+  function robotFromToken(req) {
     const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1];
-    const robot = token && db.prepare('SELECT id, mall_id FROM robots WHERE token_hash = ?').get(sha256(token));
-    if (!robot) return send(res, 401, { error: 'Token robot tidak dikenal' });
+    return (token && db.prepare('SELECT id, mall_id FROM robots WHERE token_hash = ?').get(sha256(token))) || fail(401, 'Token robot tidak dikenal');
+  }
+
+  async function ingest(req, res) {
+    const robot = robotFromToken(req);
     const b = await readJson(req);
     const type = typeof b.type === 'string' ? b.type.trim() : '';
     if (!/^[a-z0-9_]{1,64}$/.test(type)) fail(400, 'type tidak valid');
@@ -114,6 +120,38 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       .run(robot.id, robot.mall_id, type, level, message, JSON.stringify(data), at, received).lastInsertRowid;
     broadcast(robot.mall_id, { kind: 'event', event: eventById(id) });
     send(res, 200, { ok: true, id: Number(id) });
+  }
+
+  /** POST /api/robot/map: the robot's current map image and saved spots. Only the latest per robot is kept. */
+  async function ingestMap(req, res) {
+    const robot = robotFromToken(req);
+    const b = await readJson(req, MAP_LIMIT);
+    const png = typeof b.image_png_base64 === 'string' ? Buffer.from(b.image_png_base64, 'base64') : Buffer.alloc(0);
+    // width and height come from the PNG header, so the pixel maths never trusts a mismatched declared size
+    if (png.length < 24 || !png.subarray(0, 8).equals(PNG_SIGNATURE) || png.toString('latin1', 12, 16) !== 'IHDR') fail(400, 'image_png_base64 harus PNG');
+    const width = png.readUInt32BE(16);
+    const height = png.readUInt32BE(20);
+    if (!width || !height || width > 20000 || height > 20000) fail(400, 'Ukuran gambar peta tidak valid');
+    const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+    const resolution = b.resolution == null ? null : finite(b.resolution) && b.resolution > 0 ? b.resolution : fail(400, 'resolution tidak valid');
+    const o = b.origin;
+    const origin = o == null ? null : finite(o.x) && finite(o.y) ? { x: o.x, y: o.y, yaw: finite(o.yaw) ? o.yaw : 0 } : fail(400, 'origin tidak valid');
+    if (!Array.isArray(b.spots ?? []) || (b.spots ?? []).length > 500) fail(400, 'spots harus daftar (paling banyak 500)');
+    const spots = (b.spots ?? []).map((s) => {
+      if (!s || typeof s.name !== 'string' || !s.name.trim() || !finite(s.x) || !finite(s.y)) fail(400, 'Setiap spot butuh name, x, dan y');
+      return { name: s.name.trim().slice(0, 100), x: s.x, y: s.y, rotation: finite(s.rotation) ? s.rotation : 0, home: s.home === true };
+    });
+    const received = now();
+    const t = Date.parse(b.at);
+    db.prepare(`INSERT INTO robot_maps (robot_id, map_name, image, width, height, resolution, origin, spots, at, received_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (robot_id) DO UPDATE SET map_name = excluded.map_name, image = excluded.image,
+      width = excluded.width, height = excluded.height, resolution = excluded.resolution, origin = excluded.origin, spots = excluded.spots,
+      at = excluded.at, received_at = excluded.received_at`)
+      .run(robot.id, typeof b.map_name === 'string' ? b.map_name.slice(0, 100) : null, png, width, height, resolution,
+        origin && JSON.stringify(origin), JSON.stringify(spots), Number.isNaN(t) ? received : new Date(t).toISOString(), received);
+    db.prepare('UPDATE robots SET last_seen = ? WHERE id = ?').run(received, robot.id);
+    broadcast(robot.mall_id, { kind: 'map', robot_id: robot.id });
+    send(res, 200, { ok: true });
   }
 
   // ---------- users and sessions ----------
@@ -277,8 +315,10 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     if (path === '/api/robots') {
       if (M === 'GET') {
         const mall = scopeMall(user, q.get('mall_id'));
-        const rows = db.prepare(`SELECT r.id, r.mall_id, m.name AS mall_name, r.name, r.device_id, r.reported_name, r.app_version, r.status, r.last_seen
-          FROM robots r JOIN malls m ON m.id = r.mall_id ${mall == null ? '' : 'WHERE r.mall_id = ?'} ORDER BY m.name, r.name`)
+        const rows = db.prepare(`SELECT r.id, r.mall_id, m.name AS mall_name, r.name, r.device_id, r.reported_name, r.app_version, r.status, r.last_seen,
+          mp.map_name, mp.at AS map_at
+          FROM robots r JOIN malls m ON m.id = r.mall_id LEFT JOIN robot_maps mp ON mp.robot_id = r.id
+          ${mall == null ? '' : 'WHERE r.mall_id = ?'} ORDER BY m.name, r.name`)
           .all(...(mall == null ? [] : [mall]));
         return send(res, 200, rows.map((r) => ({
           ...r,
@@ -324,6 +364,18 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       return send(res, 200, { ok: true });
     }
 
+    if ((m = /^\/api\/robots\/(\d+)\/map(\.png)?$/.exec(path)) && M === 'GET') {
+      const robot = db.prepare('SELECT id, mall_id FROM robots WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Robot tidak ditemukan');
+      checkMall(user, robot.mall_id);
+      if (m[2]) {
+        const row = db.prepare('SELECT image FROM robot_maps WHERE robot_id = ?').get(robot.id) ?? fail(404, 'Robot belum mengirim peta');
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff' });
+        return res.end(row.image);
+      }
+      const row = db.prepare('SELECT map_name, width, height, resolution, origin, spots, at, received_at FROM robot_maps WHERE robot_id = ?').get(robot.id)
+        ?? fail(404, 'Robot belum mengirim peta');
+      return send(res, 200, { ...row, origin: row.origin ? JSON.parse(row.origin) : null, spots: JSON.parse(row.spots) });
+    }
     if ((m = /^\/api\/robots\/(\d+)\/battery$/.exec(path)) && M === 'GET') {
       const robot = db.prepare('SELECT id, mall_id FROM robots WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Robot tidak ditemukan');
       checkMall(user, robot.mall_id);
@@ -375,6 +427,7 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       const url = new URL(req.url.replace(/^\/{2,}/, '/'), 'http://localhost');
       const path = url.pathname.replace(/\/{2,}/g, '/');
       if (path === '/api/robot/events' && req.method === 'POST') return await ingest(req, res);
+      if (path === '/api/robot/map' && req.method === 'POST') return await ingestMap(req, res);
       if (path === '/healthz') return send(res, 200, { ok: true });
       if (path.startsWith('/api/')) return await api(req, res, path, url.searchParams);
       const file = STATIC[path];

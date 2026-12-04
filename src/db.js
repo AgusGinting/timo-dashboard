@@ -70,6 +70,19 @@ CREATE TABLE IF NOT EXISTS battery_samples (
   charging INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS battery_robot_at ON battery_samples(robot_id, at);
+-- the latest map each robot uploaded (POST /api/robot/map); a new upload replaces it
+CREATE TABLE IF NOT EXISTS robot_maps (
+  robot_id INTEGER PRIMARY KEY REFERENCES robots(id),
+  map_name TEXT,
+  image BLOB NOT NULL,   -- PNG
+  width INTEGER NOT NULL, -- read from the PNG header
+  height INTEGER NOT NULL,
+  resolution REAL,       -- meters per pixel; null until the robot can report it
+  origin TEXT,           -- JSON {x, y, yaw} in meters, or null
+  spots TEXT NOT NULL,   -- JSON [{name, x, y, rotation, home}]
+  at TEXT NOT NULL,
+  received_at TEXT NOT NULL
+);
 `;
 
 export const now = () => new Date().toISOString();

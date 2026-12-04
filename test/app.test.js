@@ -156,3 +156,55 @@ test('battery samples: at most one per 5 minutes, never 0, scoped to the mall', 
   assert.equal(after[0].battery, 55);
   assert.equal((await fetch(`${base}/api/robots/${robotA.id}/battery`, { headers: managerB })).status, 403);
 });
+
+// a PNG header is all the server reads (signature + IHDR width/height); the rest is opaque bytes
+const fakePng = (w, h, tag) => {
+  const b = Buffer.alloc(40);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b);
+  b.writeUInt32BE(13, 8);
+  b.write('IHDR', 12, 'latin1');
+  b.writeUInt32BE(w, 16);
+  b.writeUInt32BE(h, 20);
+  b.write(tag, 30, 'latin1');
+  return b.toString('base64');
+};
+const map = (over = {}) => ({ map_name: 'lantai1', image_png_base64: fakePng(64, 48, 'A'), width: 64, height: 48, resolution: null, origin: null,
+  spots: [{ name: 'Lobi', x: 0.1, y: 0.2, rotation: 0, home: true }, { name: 'Toilet', x: 2.74, y: -4.04, rotation: -44.1, home: false }],
+  at: '2026-12-04T09:00:00Z', ...over });
+
+test('robot map upload: auth, validation, size limit', async () => {
+  assert.equal((await post('/api/robot/map', map())).status, 401);
+  assert.equal((await post('/api/robot/map', map(), { Authorization: 'Bearer salah' })).status, 401);
+  assert.equal((await post('/api/robot/map', map({ image_png_base64: Buffer.from('not a png').toString('base64') }), robotAuth)).status, 400);
+  assert.equal((await post('/api/robot/map', map({ image_png_base64: undefined }), robotAuth)).status, 400);
+  assert.equal((await post('/api/robot/map', map({ spots: [{ name: 'x' }] }), robotAuth)).status, 400);
+  assert.equal((await post('/api/robot/map', map({ resolution: -1 }), robotAuth)).status, 400);
+  assert.equal((await post('/api/robot/map', map({ origin: { x: 'a' } }), robotAuth)).status, 400);
+  const big = await post('/api/robot/map', map({ padding: 'x'.repeat(8 * 1024 * 1024) }), robotAuth);
+  assert.equal(big.status, 413);
+});
+
+test('robot map: only the latest is kept, scoped to the mall, pose comes from the heartbeat', async () => {
+  const admin = await loginAs('admin@x.id');
+  const managerB = await loginAs('b@x.id');
+  assert.equal((await post('/api/robot/map', map(), robotAuth)).status, 200);
+  const second = map({ map_name: 'lantai2', image_png_base64: fakePng(100, 80, 'B'), resolution: 0.05, origin: { x: -1, y: -2, yaw: 0 }, spots: [] });
+  assert.equal((await post('/api/robot/map', second, robotAuth)).status, 200);
+
+  const meta = await get(`/api/robots/${robotA.id}/map`, admin);
+  assert.equal(meta.map_name, 'lantai2');
+  assert.deepEqual([meta.width, meta.height, meta.resolution], [100, 80, 0.05]); // size from the PNG header
+  assert.deepEqual(meta.origin, { x: -1, y: -2, yaw: 0 });
+  assert.deepEqual(meta.spots, []);
+  const png = await fetch(`${base}/api/robots/${robotA.id}/map.png`, { headers: admin });
+  assert.equal(png.headers.get('content-type'), 'image/png');
+  assert.equal(Buffer.from(await png.arrayBuffer()).toString('base64'), second.image_png_base64);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM robot_maps').get().n, 1);
+  assert.equal((await fetch(`${base}/api/robots/${robotA.id}/map`, { headers: managerB })).status, 403);
+  assert.equal((await fetch(`${base}/api/robots/${robotA.id}/map.png`, { headers: managerB })).status, 403);
+
+  await post('/api/robot/events', event('heartbeat', 'info', { battery: 50, pose: { x: 1.5, y: -0.5, rotation: 90 }, map_name: 'lantai2' }), robotAuth);
+  const [robot] = await get(`/api/robots?mall_id=${mallA}`, admin);
+  assert.deepEqual(robot.status.pose, { x: 1.5, y: -0.5, rotation: 90 });
+  assert.equal(robot.map_name, 'lantai2');
+});
