@@ -13,6 +13,7 @@ const TYPES = {
   greeting: 'Sapaan',
   conversation: 'Percakapan',
   trip: 'Pengantaran',
+  patrol: 'Patroli',
   test: 'Tes dari aplikasi',
 };
 const URGENT = new Set(['staff_requested', 'emergency_pressed']);
@@ -219,7 +220,7 @@ function renderFleet() {
     const changed = lastState.has(r.id) && lastState.get(r.id) !== key;
     lastState.set(r.id, key);
     return `<article data-tone="${r.id % 4}" class="bay ${r.online ? '' : 'off'} ${estop ? 'estop' : ''} ${level} ${changed ? 'changed' : ''}">
-      <div class="bay-head"><h3 class="robot-name"><button class="tile-open" data-robot="${r.id}">${esc(r.name)}<span class="sr">, lihat detail</span></button></h3><span class="state ${r.online ? 'on' : 'off'}">${r.online ? 'Online' : 'Offline'}</span></div>
+      <div class="bay-head"><h3 class="robot-name"><button class="tile-open" data-robot="${r.id}">${esc(r.name)}<span class="sr">, lihat detail</span></button></h3><span class="state ${r.online ? 'on' : 'off'}">${r.online ? 'Online' : 'Offline'}${r.online && /^Patroli/.test(s.task || '') ? '<span class="tag patrol-tag">Patroli</span>' : ''}</span></div>
       ${isAdmin() ? `<p class="bay-mall">${esc(r.mall_name)}</p>` : ''}
       ${estop ? '<p class="estop-flag">Tombol darurat ditekan</p>' : ''}
       <p class="bay-batt"><span class="sr">${battery}</span><span class="big" aria-hidden="true">${pct ?? '–'}</span><span class="unit" aria-hidden="true">${pct == null ? '' : '%'}</span>${pct == null && r.last_seen ? '<span class="note" aria-hidden="true">belum ada data baterai</span>' : s.charging ? '<span class="note" aria-hidden="true">mengisi</span>' : ''}</p>
@@ -407,7 +408,9 @@ function connectStream() {
       if (drawerFor?.kind === 'robot' && drawerFor.id === msg.robot_id && robotDetail) {
         api(`/api/robots/${msg.robot_id}/map`).then((map) => {
           // a form being filled in is not wiped; if the spots changed underneath it, saving gets a 409 and reloads
-          if (drawerFor?.id !== msg.robot_id || !robotDetail || spotEdit?.form || spotEdit?.drag) return;
+          if (drawerFor?.id !== msg.robot_id || !robotDetail || spotEdit?.form || spotEdit?.drag || spotEdit?.listDrag) return;
+          // our own save echoes back here; re-rendering it again would drop the keyboard focus
+          if (map.at === robotDetail.map?.at && map.spots_updated_at === robotDetail.map?.spots_updated_at) return;
           robotDetail.map = map;
           renderMap();
         }).catch(showError);
@@ -916,12 +919,19 @@ function mapSection(r, map) {
   const src = `/api/robots/${r.id}/map.png?v=${encodeURIComponent(map.at)}`;
   const ed = editingSpots(r, map);
   const f = ed && spotEdit.form;
-  const spots = map.spots.length ? `<ul class="spot-list">${map.spots.map((s, i) => `<li>
-      <span>${s.home ? '<span aria-hidden="true">★</span> ' : ''}${esc(s.name)}${s.home ? '<span class="tag">titik tunggu</span>' : ''}
+  // the list order is the patrol route: the robot visits the spots in this order, then starts again at 1
+  const n = map.spots.length;
+  const spots = n ? `<p class="muted route-note">Saat patroli, robot mendatangi titik sesuai nomor ini, lalu kembali ke titik 1.</p>
+    <ol class="spot-list${ed ? ' editing' : ''}">${map.spots.map((s, i) => `<li data-i="${i}">
+      ${ed ? '<span class="drag-handle" aria-hidden="true" title="Seret untuk mengubah urutan">⠿</span>' : ''}<span class="spot-no" aria-hidden="true">${i + 1}</span>
+      <span class="spot-name">${s.home ? '<span aria-hidden="true">★</span> ' : ''}${esc(s.name)}${s.home ? '<span class="tag">titik tunggu</span>' : ''}
         ${s.note ? `<small class="muted spot-note">${esc(s.note)}</small>` : ''}</span>
-      ${ed ? `<span class="spot-actions"><button class="small" data-spot-open="${i}" aria-label="Ubah ${esc(s.name)}">Ubah</button>
+      ${ed ? `<span class="spot-actions">
+          <button class="small" data-spot-move="${i}" data-by="-1" aria-label="Naikkan ${esc(s.name)} ke urutan ${i}" ${i === 0 ? 'disabled' : ''}>Naik</button>
+          <button class="small" data-spot-move="${i}" data-by="1" aria-label="Turunkan ${esc(s.name)} ke urutan ${i + 2}" ${i === n - 1 ? 'disabled' : ''}>Turun</button>
+          <button class="small" data-spot-open="${i}" aria-label="Ubah ${esc(s.name)}">Ubah</button>
           <button class="small" data-spot-del="${i}" aria-label="Hapus ${esc(s.name)}">Hapus</button></span>`
-        : `<small class="muted">x ${num(s.x)} m, y ${num(s.y)} m</small>`}</li>`).join('')}</ul>`
+        : `<small class="muted">x ${num(s.x)} m, y ${num(s.y)} m</small>`}</li>`).join('')}</ol>`
     : '<p class="empty">Belum ada titik lokasi di peta ini.</p>';
   const tools = !canEditSpots(map) ? '' : ed
     ? '<div class="map-tools"><button class="small" data-spot-add>Tambah titik</button><button class="small" data-spot-done>Selesai mengubah</button></div>'
@@ -947,7 +957,7 @@ function mapSection(r, map) {
       ${ed ? `<div class="map-frame">${img}</div>` : `<a class="map-frame" href="${src}" target="_blank" rel="noopener" title="Buka peta ukuran penuh">${img}</a>`}
       <figcaption id="mapNote" class="muted"></figcaption>
     </figure>${form}
-    <h4 class="spot-head">Titik lokasi (${map.spots.length})</h4>${spots}`;
+    <h4 class="spot-head">Titik lokasi dan urutan patroli (${n})</h4>${spots}`;
 }
 
 function renderMap() {
@@ -971,7 +981,7 @@ function closeSpotForm() {
 }
 
 /** Saves the whole list; the robot takes it within a minute (it polls GET /api/robot/spots). */
-async function saveSpots(spots, done, undo) {
+async function saveSpots(spots, done, undo, focus = '[data-spot-add]') {
   const id = robotDetail.id;
   try {
     const res = await api(`/api/robots/${id}/spots`, { method: 'PUT', body: { base_updated_at: robotDetail.map.spots_updated_at, spots } });
@@ -980,7 +990,7 @@ async function saveSpots(spots, done, undo) {
     spotEdit.form = null;
     spotEdit.drag = null;
     renderMap();
-    $('[data-spot-add]')?.focus();
+    ($(focus) && !$(focus).disabled ? $(focus) : $('[data-spot-add]'))?.focus();
     toast(`${done} Robot memperbaruinya dalam 1 menit.`, undo);
   } catch (e) {
     if (robotDetail?.id !== id) return;
@@ -1008,6 +1018,12 @@ $('#drawerBody').addEventListener('click', (e) => {
   else if (b.matches('[data-spot-add]')) openSpotForm(-1, worldAt({ px: map.width / 2, py: map.height / 2 }));
   else if (b.matches('[data-spot-open]')) openSpotForm(Number(b.dataset.spotOpen));
   else if (b.matches('[data-spot-cancel]')) closeSpotForm();
+  else if (b.matches('[data-spot-move]')) {
+    const from = Number(b.dataset.spotMove);
+    const to = from + Number(b.dataset.by);
+    // keep focus on the same button of the moved spot, so pressing it again keeps moving it
+    reorderSpots(from, to, `[data-spot-move="${to}"][data-by="${b.dataset.by}"]`);
+  }
   else if (b.matches('[data-spot-del]')) {
     const before = map.spots;
     const gone = before[Number(b.dataset.spotDel)];
@@ -1076,6 +1092,46 @@ $('#drawerBody').addEventListener('pointerup', (e) => {
 });
 $('#drawerBody').addEventListener('pointercancel', () => { if (spotEdit?.drag) { spotEdit.drag = null; redrawMarks(); } });
 
+/** Moves one spot in the patrol order and saves (with undo). */
+function reorderSpots(from, to, focus) {
+  const before = robotDetail.map.spots;
+  if (from === to || to < 0 || to >= before.length) return;
+  const list = [...before];
+  const [s] = list.splice(from, 1);
+  list.splice(to, 0, s);
+  saveSpots(list, `“${s.name}” sekarang urutan ${to + 1}.`, { label: 'Urungkan', run: () => saveSpots(before, 'Urutan patroli dikembalikan.') }, focus);
+}
+
+// dragging a list row by its handle: the row moves in the list while dragging, the order is saved on release
+$('#drawerBody').addEventListener('pointerdown', (e) => {
+  const handle = e.target.closest?.('.spot-list.editing .drag-handle');
+  if (!handle || e.button > 0) return;
+  const li = handle.closest('li');
+  spotEdit.listDrag = { li, from: Number(li.dataset.i) };
+  li.classList.add('dragging');
+  handle.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+document.addEventListener('pointermove', (e) => {
+  const d = spotEdit?.listDrag;
+  if (!d) return;
+  const list = d.li.parentElement;
+  const over = [...list.children].find((li) => li !== d.li && e.clientY < li.getBoundingClientRect().top + li.offsetHeight / 2);
+  if (over !== d.li.nextElementSibling) list.insertBefore(d.li, over ?? null);
+});
+const endListDrag = (save) => {
+  const d = spotEdit?.listDrag;
+  if (!d) return;
+  spotEdit.listDrag = null;
+  d.li.classList.remove('dragging');
+  const to = [...d.li.parentElement.children].indexOf(d.li);
+  if (save && to !== d.from) reorderSpots(d.from, to);
+  else renderMap();
+};
+// on the document: moving the row in the DOM drops the handle's pointer capture, so the release can land anywhere
+document.addEventListener('pointerup', () => endListDrag(true));
+document.addEventListener('pointercancel', () => endListDrag(false));
+
 /** Draws spot pins and the robot (from the latest heartbeat) over the map; only possible once the robot reports resolution and origin. */
 function updateMapMarks(r, map) {
   const note = $('#mapNote');
@@ -1094,16 +1150,21 @@ function updateMapMarks(r, map) {
     const rr = i % 2 ? s * 0.45 : s;
     return `${(cx + rr * Math.cos(a)).toFixed(1)},${(cy + rr * Math.sin(a)).toFixed(1)}`;
   }).join(' ');
-  let marks = map.spots.map((s, i) => {
+  const at = map.spots.map((s, i) => (ed && spotEdit.drag?.i === i && spotEdit.drag.p) || mapToPixel(map, s.x, s.y));
+  // the patrol route: through the spots in list order, back to the first
+  const route = at.filter(inside);
+  let marks = route.length > 1
+    ? `<polygon class="route" points="${route.map((p) => `${p.px.toFixed(1)},${p.py.toFixed(1)}`).join(' ')}" stroke-width="${u / 5}" stroke-dasharray="${u / 1.2} ${u / 2}"/>` : '';
+  marks += map.spots.map((s, i) => {
     if (ed && spotEdit.form?.i === i) return ''; // drawn as the draft below
-    const dragged = ed && spotEdit.drag?.i === i && spotEdit.drag.p;
-    const p = dragged || mapToPixel(map, s.x, s.y);
+    const p = at[i];
     if (!inside(p)) return '';
     const pin = s.home
-      ? `<polygon class="pin home" points="${star(p.px, p.py, u * 1.3)}" stroke-width="${u / 4}"><title>${esc(s.name)} (titik tunggu)</title></polygon>`
-      : `<circle class="pin" cx="${p.px}" cy="${p.py}" r="${u * 0.75}" stroke-width="${u / 4}"><title>${esc(s.name)}</title></circle>`;
+      ? `<polygon class="pin home" points="${star(p.px, p.py, u * 1.3)}" stroke-width="${u / 4}"><title>${i + 1}. ${esc(s.name)} (titik tunggu)</title></polygon>`
+      : `<circle class="pin" cx="${p.px}" cy="${p.py}" r="${u * 0.75}" stroke-width="${u / 4}"><title>${i + 1}. ${esc(s.name)}</title></circle>`;
+    const label = `<text class="pin-no" x="${p.px + u * 1.1}" y="${p.py - u * 0.6}" font-size="${u * 1.5}" stroke-width="${u / 3}">${i + 1}</text>`;
     // while editing, a bigger invisible circle makes the pin easy to grab with a finger
-    return ed ? `<g class="spot${dragged ? ' dragging' : ''}" data-i="${i}"><circle class="hit" cx="${p.px}" cy="${p.py}" r="${u * 2.2}"/>${pin}</g>` : pin;
+    return ed ? `<g class="spot${spotEdit.drag?.i === i ? ' dragging' : ''}" data-i="${i}"><circle class="hit" cx="${p.px}" cy="${p.py}" r="${u * 2.2}"/>${pin}${label}</g>` : pin + label;
   }).join('');
   if (ed && spotEdit.form) {
     const p = mapToPixel(map, spotEdit.form.x, spotEdit.form.y);
@@ -1130,7 +1191,7 @@ function updateMapMarks(r, map) {
   note.textContent = ed
     ? (spotEdit.form ? 'Lingkaran putus-putus: posisi titik yang sedang diisi. Klik atau ketuk peta untuk memindahkannya.'
       : 'Klik atau ketuk peta untuk menambah titik di sana. Seret pin untuk memindahkannya, klik pin untuk mengubah nama atau keterangannya.')
-    : `Pin biru: lokasi tersimpan, bintang: titik tunggu. ${where}`;
+    : `Pin biru: lokasi tersimpan, bintang: titik tunggu. ${route.length > 1 ? 'Nomor dan garis putus-putus: urutan patroli. ' : ''}${where}`;
 }
 
 function robotToday(id, s) {

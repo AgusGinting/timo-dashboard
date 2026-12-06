@@ -199,7 +199,7 @@ body.has-urgent .live { position: static; }
 .timeline .detail .tag { margin-left: .35rem; }
 .k-greeting { --k: var(--s1); }
 .k-conversation { --k: var(--s2); }
-.k-trip { --k: var(--s3); }
+.k-trip, .k-patrol { --k: var(--s3); }
 .k-warning { --k: var(--amber); }
 .k-alert { --k: var(--signal); }
 .timeline li.new { animation: slide-in .5s ease-out, glow 3s ease-out; }
@@ -840,3 +840,17 @@ kbd { font: inherit; font-size: .85em; font-weight: 600; border: 1px solid var(-
 .spot-xy input { min-width: 0; }
 .spot-form .check { display: flex; align-items: flex-start; gap: .5rem; }
 .spot-form .check input { min-height: 0; margin-top: .15rem; }
+/* patrol route: numbered spots, dashed line through them in order */
+.map-view .route { fill: none; stroke: #1f63d1; opacity: .55; }
+.map-view .pin-no { fill: #123e86; stroke: #fff; paint-order: stroke; font-weight: 700; font-family: system-ui, sans-serif; }
+.route-note { font-size: .85rem; margin: 0 0 .3rem; }
+.spot-list .spot-no { flex: 0 0 1.6rem; height: 1.6rem; border-radius: 50%; background: #1f63d1; color: #fff; font-size: .8rem; font-weight: 700;
+  display: inline-grid; place-items: center; font-variant-numeric: tabular-nums; align-self: flex-start; margin-top: .1rem; }
+.spot-list .spot-name { flex: 1 1 10rem; min-width: 0; }
+.spot-list li { align-items: flex-start; }
+.spot-list.editing li { flex-wrap: wrap; gap: .5rem .75rem; }
+.spot-list.editing .spot-actions { flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+.spot-list .drag-handle { cursor: grab; touch-action: none; user-select: none; font-size: 1.2rem; line-height: 1.6rem; padding: 0 .35rem; color: var(--ink-2); }
+.spot-list li.dragging { background: var(--surface); outline: 2px dashed #1f63d1; outline-offset: -2px; cursor: grabbing; }
+.spot-list button:disabled { opacity: .4; cursor: default; }
+.patrol-tag { margin-left: .2rem; font-weight: 600; }

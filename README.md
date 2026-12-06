@@ -100,6 +100,8 @@ Daftar lengkap jenis event ada di `STATUS.md` milik aplikasi robot (bagian "Kont
 
 **Titik lokasi dua arah** (aplikasi v0.6.0): pengelola dan admin bisa menambah, memindah (seret), mengubah, dan menghapus titik di peta, termasuk keterangan untuk AI dan titik tunggu. Petugas hanya bisa melihat. Edit hanya bisa kalau peta punya `resolution` dan `origin`. Robot mengambil titik lewat `GET /api/robot/spots` (token robot) setiap 60 detik dan memakainya kalau `updated_at` lebih baru. Sebaliknya, unggahan peta yang membawa `spots_updated_at` hanya mengganti titik di dashboard kalau lebih baru daripada edit terakhir di dashboard. Aplikasi lama tanpa `spots_updated_at` selalu mengganti.
 
+**Urutan patroli** (aplikasi v0.7.0): urutan daftar titik adalah rute patroli robot (titik 1, 2, 3, lalu kembali ke 1). Pengelola bisa mengubahnya dengan tombol Naik/Turun atau menyeret pegangan ⠿, lalu robot memakainya dalam 1 menit. Peta menampilkan nomor titik dan garis rutenya. Event `patrol` tampil sebagai "Patroli". Yang berlevel `warning` (patroli berhenti sendiri) masuk Peringatan. Kartu robot memberi tanda "Patroli" selama `task` diawali "Patroli".
+
 ## Memakai dashboard
 
 - **Klik apa saja di Dashboard.** Ubin robot membuka panel detail: status, grafik baterai 24 jam, angka hari ini, peringatan, dan aktivitas terakhir. Angka "Hari ini", batang jam ramai, dan item aktivitas membuka Riwayat yang sudah tersaring atau detail event-nya.

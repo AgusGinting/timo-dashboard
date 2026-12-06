@@ -290,3 +290,31 @@ test('opening a database from before v0.6.0 adds spots_updated_at and keeps the 
   openDb(file).close(); // a second start does not try to add the column again
   rmSync(file, { force: true }); rmSync(`${file}-wal`, { force: true }); rmSync(`${file}-shm`, { force: true });
 });
+
+test('spot order (= patrol route) survives robot upload → GET and dashboard PUT → GET', async () => {
+  const admin = await loginAs('admin@x.id');
+  const calibrated = { image_png_base64: fakePng(100, 80, 'D'), resolution: 0.05, origin: { x: -1, y: -2, yaw: 0 } };
+  const names = (spots) => spots.map((s) => s.name);
+  const spot = (name, x) => ({ name, x, y: 0, rotation: 0, home: false, note: '' });
+  await post('/api/robot/map', map({ ...calibrated, spots_updated_at: '2020-02-01T00:00:00.000Z', spots: [spot('Zebra', 3), spot('Apotek', 1), spot('Musala', 2)] }), robotAuth);
+  const fromRobot = await (await fetch(`${base}/api/robot/spots`, { headers: robotAuth })).json();
+  assert.deepEqual(names(fromRobot.spots), ['Zebra', 'Apotek', 'Musala']); // not sorted by name or position
+  assert.deepEqual(names((await get(`/api/robots/${robotA.id}/map`, admin)).spots), ['Zebra', 'Apotek', 'Musala']);
+
+  const reordered = [fromRobot.spots[2], fromRobot.spots[0], fromRobot.spots[1]];
+  const r = await fetch(`${base}/api/robots/${robotA.id}/spots`, { method: 'PUT', headers: { 'Content-Type': 'application/json', ...admin },
+    body: JSON.stringify({ base_updated_at: fromRobot.updated_at, spots: reordered }) });
+  assert.equal(r.status, 200);
+  const after = await (await fetch(`${base}/api/robot/spots`, { headers: robotAuth })).json();
+  assert.deepEqual(names(after.spots), ['Musala', 'Zebra', 'Apotek']);
+  assert.ok(after.updated_at > fromRobot.updated_at); // a reorder alone bumps updated_at, so the robot takes it
+  assert.deepEqual(names((await get(`/api/robots/${robotA.id}/map`, admin)).spots), ['Musala', 'Zebra', 'Apotek']);
+});
+
+test('patrol warnings count as alerts, patrol info does not', async () => {
+  const admin = await loginAs('admin@x.id');
+  await post('/api/robot/events', { ...event('patrol', 'info'), message: 'Patroli dimulai: A → B' }, robotAuth);
+  await post('/api/robot/events', { ...event('patrol', 'warning'), message: 'Patroli berhenti: baterai lemah' }, robotAuth);
+  const alerts = await get(`/api/events?alerts=1&type=patrol&mall_id=${mallA}`, admin);
+  assert.deepEqual(alerts.map((e) => e.message), ['Patroli berhenti: baterai lemah']);
+});
