@@ -21,7 +21,8 @@ if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
 
 const app = createApp(db, { retentionDays: Number(process.env.RETENTION_DAYS) || 365 });
 const port = Number(process.env.PORT) || 8080;
-http.createServer(app.handle).listen(port, () => console.log(`Dashboard Timo berjalan di http://localhost:${port}`));
+http.createServer(app.handle).on('upgrade', app.upgrade) // the robot's live position WebSocket (/api/robot/live)
+  .listen(port, () => console.log(`Dashboard Timo berjalan di http://localhost:${port}`));
 
 // Node as PID 1 in Docker ignores SIGTERM unless handled; exit so `docker compose stop` is quick.
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { db.close(); process.exit(0); });

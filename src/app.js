@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import { now, sha256, newToken, fail, checkPassword, hashPassword, createMall, createUser, createRobot } from './db.js';
+import { acceptWebSocket } from './ws.js';
 import '../public/mapmath.js'; // defines globalThis.MapMath, the same map scale the browser uses
 
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -26,6 +27,7 @@ const BATTERY_DAYS = 7;
 const MAP_LIMIT = 8 * 1024 * 1024; // contract: a map upload is at most 8 MB
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const BATTERY_EVERY_MS = 5 * 60_000;
+const POSE_MAX_PER_S = 15; // the robot sends 5/s while moving; frames beyond this are ignored
 const QKEY = "lower(trim(json_extract(e.data, '$.question')))"; // how questions are grouped: "Di mana toilet? " = "di mana toilet?"
 const EVENT_SELECT = `SELECT e.id, e.robot_id, r.name AS robot_name, e.mall_id, m.name AS mall_name, e.type, e.level,
   e.message, e.data, e.at, e.ack_by, e.ack_at FROM events e JOIN robots r ON r.id = e.robot_id JOIN malls m ON m.id = e.mall_id`;
@@ -64,6 +66,9 @@ async function readJson(req, limit = 64 * 1024) {
 export function createApp(db, { retentionDays = 365 } = {}) {
   const clients = new Set(); // open live-update streams (SSE)
   const loginFails = new Map();
+  // latest live position per robot (WebSocket /api/robot/live, 5/s per moving robot): memory only, never written to SQLite
+  const poses = new Map();
+  const live = new Map(); // robot id → its open live connection
   const timers = [
     setInterval(() => { for (const c of clients) c.res.write(': ping\n\n'); }, 25_000), // keeps proxies/tunnels from closing idle streams
     setInterval(cleanup, 6 * 3600_000),
@@ -164,6 +169,47 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     broadcast(robot.mall_id, { kind: 'map', robot_id: robot.id });
     send(res, 200, { ok: true });
   }
+
+  /**
+   * GET /api/robot/live (WebSocket, robot token in the Authorization header): the robot's live position from the navigation board
+   * (map frame), one JSON text frame {x, y, rotation, moving, at} every 200 ms while moving and every 5 s while still.
+   * Each frame goes straight out on SSE; nothing is written to SQLite.
+   */
+  function upgrade(req, socket, head) {
+    const path = new URL(req.url.replace(/^\/{2,}/, '/'), 'http://localhost').pathname.replace(/\/{2,}/g, '/');
+    let robot;
+    try {
+      if (path !== '/api/robot/live') fail(404, '');
+      robot = robotFromToken(req);
+    } catch (e) {
+      socket.end(`HTTP/1.1 ${e.status === 401 ? '401 Unauthorized' : '404 Not Found'}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+      return socket.destroy();
+    }
+    live.get(robot.id)?.close(1000); // one connection per robot: the newest wins
+    const recent = []; // receipt times within the last second, for the rate limit
+    const conn = acceptWebSocket(req, socket, head, {
+      onText(text) {
+        const t = Date.now();
+        while (recent.length && t - recent[0] > 1000) recent.shift();
+        if (recent.length >= POSE_MAX_PER_S) return;
+        recent.push(t);
+        let b;
+        try { b = JSON.parse(text); } catch { return; } // invalid frames are dropped quietly
+        if (b && [b.x, b.y, b.rotation].every(finite)) acceptPose(robot, b);
+      },
+      onClose() { if (live.get(robot.id) === conn) live.delete(robot.id); },
+    });
+    if (conn) live.set(robot.id, conn);
+  }
+
+  function acceptPose(robot, b) {
+    const t = Date.parse(b.at);
+    const pose = { x: b.x, y: b.y, rotation: b.rotation, moving: b.moving === true, at: Number.isNaN(t) ? now() : new Date(t).toISOString(), received_ms: Date.now() };
+    poses.set(robot.id, pose);
+    broadcast(robot.mall_id, { kind: 'pose', robot_id: robot.id, pose: poseOut(pose) });
+  }
+  // age instead of a timestamp, so a browser whose clock is off still shows "n detik lalu" right
+  const poseOut = ({ received_ms, ...p }) => ({ ...p, age_ms: Date.now() - received_ms });
 
   /** GET /api/robot/spots: the robot polls this and takes our spots when updated_at is newer than its own. */
   function robotSpots(req, res) {
@@ -392,7 +438,8 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       }
       const row = db.prepare('SELECT map_name, width, height, resolution, origin, spots, spots_updated_at, at, received_at FROM robot_maps WHERE robot_id = ?')
         .get(robot.id) ?? fail(404, 'Robot belum mengirim peta');
-      return send(res, 200, { ...row, origin: row.origin ? JSON.parse(row.origin) : null, spots: readSpots(row.spots) });
+      const pose = poses.get(robot.id);
+      return send(res, 200, { ...row, origin: row.origin ? JSON.parse(row.origin) : null, spots: readSpots(row.spots), pose: pose ? poseOut(pose) : null });
     }
     // the manager's spot editor sends the whole list; the robot picks it up from GET /api/robot/spots
     if ((m = /^\/api\/robots\/(\d+)\/spots$/.exec(path)) && M === 'PUT') {
@@ -492,9 +539,11 @@ export function createApp(db, { retentionDays = 365 } = {}) {
 
   return {
     handle,
+    upgrade,
     close() {
       timers.forEach(clearInterval);
       for (const c of clients) c.res.end();
+      for (const c of live.values()) c.close(1001);
     },
   };
 }

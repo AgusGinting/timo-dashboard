@@ -854,3 +854,8 @@ kbd { font: inherit; font-size: .85em; font-weight: 600; border: 1px solid var(-
 .spot-list li.dragging { background: var(--surface); outline: 2px dashed #1f63d1; outline-offset: -2px; cursor: grabbing; }
 .spot-list button:disabled { opacity: .4; cursor: default; }
 .patrol-tag { margin-left: .2rem; font-weight: 600; }
+/* live robot marker: its own layer above the pins, never catches clicks (the spot editor stays usable under it) */
+.map-view .robot-dot polygon { fill: #e2571e; }
+.map-view .robot-dot.stale circle, .map-view .robot-dot.stale polygon { fill: #8b9099; }
+.map-view .robot-dot.stale line { stroke: #8b9099; }
+.robot-where { display: block; color: var(--ink); margin-bottom: .2rem; }

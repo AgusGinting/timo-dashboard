@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
+import net from 'node:net';
+import crypto from 'node:crypto';
 import { openDb, createMall, createUser, createRobot } from '../src/db.js';
 import { createApp } from '../src/app.js';
 
@@ -13,7 +15,7 @@ createUser(db, { email: 'b@x.id', password: 'rahasia123', role: 'manager', mall_
 const robotA = createRobot(db, { mall_id: mallA, name: 'Timo A' });
 
 const app = createApp(db);
-const server = http.createServer(app.handle).listen(0);
+const server = http.createServer(app.handle).on('upgrade', app.upgrade).listen(0);
 await once(server, 'listening');
 const base = `http://127.0.0.1:${server.address().port}`;
 test.after(() => { app.close(); server.close(); });
@@ -317,4 +319,104 @@ test('patrol warnings count as alerts, patrol info does not', async () => {
   await post('/api/robot/events', { ...event('patrol', 'warning'), message: 'Patroli berhenti: baterai lemah' }, robotAuth);
   const alerts = await get(`/api/events?alerts=1&type=patrol&mall_id=${mallA}`, admin);
   assert.deepEqual(alerts.map((e) => e.message), ['Patroli berhenti: baterai lemah']);
+});
+
+// ---------- live position WebSocket, driven by hand: Node's WebSocket client cannot send an Authorization header ----------
+
+function wsOpen(token, path = '/api/robot/live', key = crypto.randomBytes(16).toString('base64')) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(server.address().port, '127.0.0.1');
+    const ws = { sock, key, status: 0, accept: '', rx: Buffer.alloc(0), closed: false };
+    let buf = Buffer.alloc(0);
+    let head = false;
+    sock.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n`
+      + `${token ? `Authorization: Bearer ${token}\r\n` : ''}\r\n`);
+    sock.on('data', (c) => {
+      if (head) { ws.rx = Buffer.concat([ws.rx, c]); return; }
+      buf = Buffer.concat([buf, c]);
+      const end = buf.indexOf('\r\n\r\n');
+      if (end < 0) return;
+      head = true;
+      const text = buf.subarray(0, end).toString();
+      ws.status = Number(text.split(' ')[1]);
+      ws.accept = /sec-websocket-accept: (\S+)/i.exec(text)?.[1];
+      ws.rx = buf.subarray(end + 4);
+      resolve(ws);
+    });
+    sock.on('close', () => { ws.closed = true; if (!head) resolve(ws); });
+    sock.on('error', reject);
+  });
+}
+/** A client frame: always masked, as RFC 6455 requires of clients. */
+function wsFrame(op, payload) {
+  const p = Buffer.from(payload);
+  const head = p.length < 126 ? Buffer.from([0x80 | op, 0x80 | p.length]) : Buffer.from([0x80 | op, 0x80 | 126, p.length >> 8, p.length & 255]);
+  const mask = crypto.randomBytes(4);
+  return Buffer.concat([head, mask, Buffer.from(p.map((b, i) => b ^ mask[i & 3]))]);
+}
+const until = async (ok, ms = 2000) => { const end = Date.now() + ms; while (!ok()) { if (Date.now() > end) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 10)); } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('live pose WebSocket: auth, SSE to the robot\'s mall only, ping, limits, newest connection wins, memory only', async () => {
+  const admin = await loginAs('admin@x.id');
+  const managerB = await loginAs('b@x.id');
+  const listen = async (who) => {
+    const ac = new AbortController();
+    const reader = (await fetch(`${base}/api/stream`, { headers: who, signal: ac.signal })).body.getReader();
+    const s = { text: '', close: () => ac.abort(), poses: () => s.text.split('\n').filter((l) => l.includes('"kind":"pose"')) };
+    (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) break; s.text += Buffer.from(value).toString(); } } catch {} })();
+    return s;
+  };
+  const [streamA, streamB] = [await listen(admin), await listen(managerB)];
+  const eventsBefore = db.prepare('SELECT COUNT(*) AS n FROM events').get().n;
+
+  const bad = await wsOpen('salah');
+  assert.equal(bad.status, 401);
+  await until(() => bad.closed);
+  assert.equal((await wsOpen(robotA.token, '/api/robot/lain')).status, 404);
+
+  // the handshake answer is checked against RFC 6455 §1.3's own example, not recomputed from the server's constant
+  const ws1 = await wsOpen(robotA.token, '/api/robot/live', 'dGhlIHNhbXBsZSBub25jZQ==');
+  assert.equal(ws1.status, 101);
+  assert.equal(ws1.accept, 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=');
+
+  // a frame that arrives in two TCP reads
+  const f = wsFrame(1, JSON.stringify({ x: 1.5, y: -0.5, rotation: 90, moving: true, at: '2026-12-08T10:00:00Z' }));
+  ws1.sock.write(f.subarray(0, 5));
+  await sleep(30);
+  ws1.sock.write(f.subarray(5));
+  await until(() => streamA.poses().length === 1);
+  assert.ok(streamA.poses()[0].includes(`"robot_id":${robotA.id}`));
+  const read = (await get(`/api/robots/${robotA.id}/map`, admin)).pose;
+  assert.deepEqual([read.x, read.y, read.rotation, read.moving, read.at], [1.5, -0.5, 90, true, '2026-12-08T10:00:00.000Z']);
+  assert.ok(read.age_ms >= 0 && read.age_ms < 5000);
+
+  // junk is dropped quietly and the connection stays usable: ping → pong with the same payload
+  ws1.sock.write(Buffer.concat([wsFrame(1, 'bukan json'), wsFrame(1, '{"x":"a","y":0,"rotation":0}'), wsFrame(9, 'hi')]));
+  await until(() => ws1.rx.includes(Buffer.from([0x8a, 2, 0x68, 0x69])));
+
+  // rate limit: 20 frames inside one second, only 15 go out
+  await sleep(1100);
+  ws1.sock.write(Buffer.concat(Array.from({ length: 20 }, (_, i) => wsFrame(1, JSON.stringify({ x: i, y: 0, rotation: 0 })))));
+  await until(() => streamA.poses().length >= 16);
+  await sleep(100);
+  assert.equal(streamA.poses().length, 16);
+  assert.equal((await get(`/api/robots/${robotA.id}/map`, admin)).pose.x, 14);
+
+  // a second connection for the same robot closes the first
+  const ws2 = await wsOpen(robotA.token);
+  assert.equal(ws2.status, 101);
+  await until(() => ws1.closed);
+  assert.equal(ws1.rx.at(-4), 0x88); // a close frame, code 1000
+  ws2.sock.write(wsFrame(1, JSON.stringify({ x: 3, y: 1, rotation: -45, moving: false })));
+  await until(() => streamA.poses().length === 17);
+
+  // an oversized frame closes with 1009 (message too big)
+  ws2.sock.write(wsFrame(1, 'x'.repeat(5000)));
+  await until(() => ws2.closed);
+  assert.deepEqual([...ws2.rx.subarray(-4)], [0x88, 2, 0x03, 0xf1]);
+
+  streamA.close(); streamB.close();
+  assert.equal(streamB.poses().length, 0); // mall B never sees mall A's robot
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events').get().n, eventsBefore); // nothing written
 });

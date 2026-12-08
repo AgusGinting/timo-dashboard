@@ -14,6 +14,7 @@ const TYPES = {
   conversation: 'Percakapan',
   trip: 'Pengantaran',
   patrol: 'Patroli',
+  scale_check: 'Cek skala',
   test: 'Tes dari aplikasi',
 };
 const URGENT = new Set(['staff_requested', 'emergency_pressed']);
@@ -403,6 +404,12 @@ function connectStream() {
   es.onmessage = (e) => {
     const msg = JSON.parse(e.data);
     if (msg.kind === 'robot') return scheduleRobots();
+    if (msg.kind === 'pose') { // up to 1/s per moving robot: store it, and only move the marker if this robot's map is open
+      storePose(msg.robot_id, msg.pose);
+      const r = robots.find((x) => x.id === msg.robot_id);
+      if (r && robotDetail?.id === msg.robot_id && robotDetail.map) placeRobot(r, robotDetail.map);
+      return;
+    }
     if (msg.kind === 'map') { // a robot uploaded a new map: refresh the open panel's map section
       scheduleRobots();
       if (drawerFor?.kind === 'robot' && drawerFor.id === msg.robot_id && robotDetail) {
@@ -869,6 +876,7 @@ async function openRobot(id) {
   ]);
   robotDetail = { id, events, todayStats, battery, map };
   spotEdit = null;
+  storePose(id, map?.pose);
   openDrawer({ kind: 'robot', id }, r.name, '', `
     <dl id="robotFacts" class="facts"></dl>
     <section id="robotMap">${mapSection(r, map)}</section>
@@ -937,7 +945,8 @@ function mapSection(r, map) {
     ? '<div class="map-tools"><button class="small" data-spot-add>Tambah titik</button><button class="small" data-spot-done>Selesai mengubah</button></div>'
     : '<div class="map-tools"><button class="small" data-spot-edit>Ubah titik lokasi</button></div>';
   const img = `<img id="mapImg" src="${src}" width="${map.width}" height="${map.height}" alt="${esc(`Peta ${map.map_name || ''} dari ${r.name}`)}">
-    <svg id="mapMarks" ${ed ? 'class="editable"' : ''} viewBox="0 0 ${map.width} ${map.height}" preserveAspectRatio="none" aria-hidden="true"></svg>`;
+    <svg id="mapMarks" ${ed ? 'class="editable"' : ''} viewBox="0 0 ${map.width} ${map.height}" preserveAspectRatio="none" aria-hidden="true"></svg>
+    ${calibrated(map) ? `<svg class="robot-layer" viewBox="0 0 ${map.width} ${map.height}" preserveAspectRatio="none" aria-hidden="true">${robotMarkerSvg(map)}</svg>` : ''}`;
   const spot = f && (f.i >= 0 ? map.spots[f.i] : { name: '', note: '', home: false });
   const form = !f ? '' : `<form id="spotForm" class="spot-form" aria-labelledby="spotFormTitle">
       <h4 id="spotFormTitle">${f.i < 0 ? 'Titik baru' : `Ubah “${esc(spot.name)}”`}</h4>
@@ -955,7 +964,7 @@ function mapSection(r, map) {
     <p class="muted map-meta">Dikirim robot ${esc(ago(map.at))}. Gambar ${num(map.width)} × ${num(map.height)} piksel.</p>${tools}
     <figure class="map-view">
       ${ed ? `<div class="map-frame">${img}</div>` : `<a class="map-frame" href="${src}" target="_blank" rel="noopener" title="Buka peta ukuran penuh">${img}</a>`}
-      <figcaption id="mapNote" class="muted"></figcaption>
+      <figcaption>${calibrated(map) ? '<span id="robotWhere" class="robot-where"></span>' : ''}<span id="mapNote" class="muted"></span></figcaption>
     </figure>${form}
     <h4 class="spot-head">Titik lokasi dan urutan patroli (${n})</h4>${spots}`;
 }
@@ -963,6 +972,7 @@ function mapSection(r, map) {
 function renderMap() {
   const r = robots.find((x) => x.id === robotDetail?.id);
   if (!r || !$('#robotMap')) return;
+  storePose(r.id, robotDetail.map?.pose);
   $('#robotMap').innerHTML = mapSection(r, robotDetail.map);
   if (robotDetail.map) updateMapMarks(r, robotDetail.map);
 }
@@ -1172,27 +1182,99 @@ function updateMapMarks(r, map) {
       marks += `<circle class="draft" cx="${p.px}" cy="${p.py}" r="${u * 1.2}" stroke-width="${u / 3}" stroke-dasharray="${u / 1.5} ${u / 2.5}"/>`;
     }
   }
-  const pose = r.status?.pose;
-  const sameMap = !r.status?.map_name || !map.map_name || r.status.map_name === map.map_name;
-  let where = '';
-  if (!r.online || !pose) where = 'Posisi robot belum diketahui.';
-  else if (!sameMap) where = `Robot sedang memakai peta lain (“${r.status.map_name}”), jadi posisinya tidak digambar.`;
-  else {
-    const p = mapToPixel(map, pose.x, pose.y);
-    if (!inside(p)) where = 'Posisi robot ada di luar gambar peta.';
-    else {
-      const rad = (-(pose.rotation || 0) * Math.PI) / 180; // rotation is counter-clockwise in the map; y is flipped in the image
-      marks += `<g class="robot-dot"><line x1="${p.px}" y1="${p.py}" x2="${p.px + Math.cos(rad) * u * 2.2}" y2="${p.py + Math.sin(rad) * u * 2.2}" stroke-width="${u / 2.5}"/>
-        <circle cx="${p.px}" cy="${p.py}" r="${u}" stroke-width="${u / 3}"/></g>`;
-      where = 'Titik oranye: posisi robot sekarang, garisnya menunjukkan arah hadap.';
-    }
-  }
   $('#mapMarks').innerHTML = marks;
   note.textContent = ed
     ? (spotEdit.form ? 'Lingkaran putus-putus: posisi titik yang sedang diisi. Klik atau ketuk peta untuk memindahkannya.'
       : 'Klik atau ketuk peta untuk menambah titik di sana. Seret pin untuk memindahkannya, klik pin untuk mengubah nama atau keterangannya.')
-    : `Pin biru: lokasi tersimpan, bintang: titik tunggu. ${route.length > 1 ? 'Nomor dan garis putus-putus: urutan patroli. ' : ''}${where}`;
+    : `Pin biru: lokasi tersimpan, bintang: titik tunggu. ${route.length > 1 ? 'Nomor dan garis putus-putus: urutan patroli.' : ''}`;
+  placeRobot(r, map);
 }
+
+// ---------- live robot position (robot WebSocket /api/robot/live → SSE 'pose') ----------
+// The robot marker is its own element on its own layer, so a new position only moves it:
+// the pins, the spot editor, its focus and any drag in progress are never re-rendered.
+
+const livePoses = new Map(); // robot id → { x, y, rotation, moving, localAt (this browser's clock) }
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let marker = null; // { el, cur, from, to, t0, dur, poseAt } for the marker on screen
+
+function storePose(robotId, pose) {
+  if (!pose) return;
+  const localAt = Date.now() - pose.age_ms;
+  const prev = livePoses.get(robotId);
+  if (!prev || localAt > prev.localAt) livePoses.set(robotId, { ...pose, localAt });
+}
+
+/** Live pose (navigation board, same frame as the map); before the first one arrives, the last heartbeat's. */
+function robotPose(r) {
+  const live = livePoses.get(r.id);
+  if (live) return live;
+  const p = r.status?.board_pose || r.status?.pose;
+  return p && r.last_seen ? { ...p, moving: false, localAt: Date.parse(r.last_seen) } : null;
+}
+
+function robotMarkerSvg(map) {
+  const u = Math.max(map.width, map.height) / 70;
+  // drawn facing +x at 0,0; placeRobot moves and turns it with one transform
+  return `<g id="robotMarker" class="robot-dot" style="display:none">
+    <line x1="0" y1="0" x2="${u * 2}" y2="0" stroke-width="${u / 2.5}"/>
+    <polygon points="${u * 3},0 ${u * 1.8},${-u * 0.8} ${u * 1.8},${u * 0.8}"/>
+    <circle r="${u}" stroke-width="${u / 3}"/></g>`;
+}
+
+const drawMarker = (m) => m.el.setAttribute('transform', `translate(${m.cur.px.toFixed(2)} ${m.cur.py.toFixed(2)}) rotate(${m.cur.rot.toFixed(1)})`);
+
+function animateMarker(t) {
+  const m = marker;
+  if (!m?.to || !m.el.isConnected) return;
+  const k = Math.min(1, (t - m.t0) / m.dur);
+  const turn = ((m.to.rot - m.from.rot + 540) % 360) - 180; // the short way round
+  m.cur = { px: m.from.px + (m.to.px - m.from.px) * k, py: m.from.py + (m.to.py - m.from.py) * k, rot: m.from.rot + turn * k };
+  drawMarker(m);
+  if (k < 1) requestAnimationFrame(animateMarker);
+}
+
+function placeRobot(r, map) {
+  const el = $('#robotMarker');
+  if (!el || !calibrated(map)) return;
+  const pose = robotPose(r);
+  const sameMap = !r.status?.map_name || !map.map_name || r.status.map_name === map.map_name;
+  const p = pose && MapMath.mapToPixel(map, pose.x, pose.y);
+  const show = !!(pose && sameMap && MapMath.inside(map, p));
+  el.style.display = show ? '' : 'none';
+  if (show) {
+    const to = { px: p.px, py: p.py, rot: -(pose.rotation || 0) }; // rotation is counter-clockwise in the map, and y is flipped in the image
+    if (marker?.el !== el || reduceMotion.matches) { // a freshly drawn map, or no animation wanted: snap
+      marker = { el, cur: to, to: null, poseAt: pose.localAt };
+      drawMarker(marker);
+    } else if (pose.localAt !== marker.poseAt) { // a new position (5/s while moving): glide there over about the time since the last one
+      const dur = Math.min(300, Math.max(80, pose.localAt - marker.poseAt));
+      marker = { ...marker, from: { ...marker.cur }, to, t0: performance.now(), dur, poseAt: pose.localAt };
+      requestAnimationFrame(animateMarker);
+    }
+  }
+  updateRobotWhere(r, map, pose, show, sameMap);
+}
+
+function updateRobotWhere(r, map, pose, show, sameMap) {
+  const out = $('#robotWhere');
+  if (!out) return;
+  const age = pose ? Math.max(0, Math.round((Date.now() - pose.localAt) / 1000)) : 0;
+  const stale = !r.online || age > 15; // the robot sends at least every 5 s, even standing still
+  $('#robotMarker')?.classList.toggle('stale', stale);
+  const when = age < 60 ? `${age} detik lalu` : ago(new Date(pose.localAt).toISOString());
+  out.textContent = !pose ? 'Posisi robot belum diketahui.'
+    : !sameMap ? `Robot sedang memakai peta lain (“${r.status.map_name}”), jadi posisinya tidak digambar.`
+      : !show ? 'Posisi robot ada di luar gambar peta.'
+        : !r.online ? `Robot offline. Penanda abu-abu: posisi terakhirnya, ${when}.`
+          : stale ? `Robot tidak mengirim posisi baru sejak ${when}. Penanda abu-abu: posisi terakhirnya.`
+            : `Penanda oranye: posisi robot ${when}${pose.moving ? ', sedang bergerak' : ''}. Panahnya menunjukkan arah hadap.`;
+}
+
+setInterval(() => { // keeps "n detik lalu" and the grey-out current
+  const r = robots.find((x) => x.id === robotDetail?.id);
+  if (r && robotDetail.map) placeRobot(r, robotDetail.map);
+}, 1000);
 
 function robotToday(id, s) {
   const today = ymd(new Date());
