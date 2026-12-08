@@ -1487,7 +1487,10 @@ async function renderPeople() {
       </form>
       <datalist id="titleList"><option value="Pak"></option><option value="Bu"></option><option value="Kak"></option></datalist>
     </section>
-    <section class="section"><div class="section-head"><h2>Daftar</h2></div><div id="peopleList"></div></section>`;
+    <section class="section"><div class="section-head history-bar"><h2>Daftar</h2>
+      <button type="button" class="small" data-people-csv>Unduh CSV</button></div>
+      <p class="muted">CSV berisi nama, keterangan, status wajah, persetujuan, dan terakhir terlihat. Sidik wajah tidak pernah ikut diunduh.</p>
+      <div id="peopleList"></div></section>`;
   renderPeopleList();
 }
 
@@ -1519,6 +1522,8 @@ document.addEventListener('submit', async (e) => {
     await renderPeople();
   } catch (err) { showError(err); }
 });
+
+document.addEventListener('click', (e) => { if (e.target.closest('[data-people-csv]')) location.href = '/api/people.csv'; });
 
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-person-edit], [data-person-cancel], [data-person-unface], [data-person-del]');

@@ -365,11 +365,30 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       json_extract(e.data, '$.question') AS question, json_extract(e.data, '$.answer') AS answer, json_extract(e.data, '$.spot') AS spot,
       e.ack_by, CASE WHEN e.ack_at IS NULL THEN NULL ELSE ${local('e.ack_at')} END AS ack_at, e.data
       FROM events e JOIN robots r ON r.id = e.robot_id JOIN malls m ON m.id = e.mall_id ${where} ORDER BY e.id DESC LIMIT ${CSV_MAX}`).all(...params);
-    const head = ['Waktu (waktu mall)', 'Mall', 'Robot', 'Jenis', 'Level', 'Pesan', 'Pertanyaan', 'Jawaban', 'Tujuan', 'Ditangani oleh', 'Ditangani pada', 'Data lengkap (JSON)'];
-    const body = rows.map((r) => [r.at, r.mall, r.robot, r.type, r.level, r.message, r.question, r.answer, r.spot, r.ack_by, r.ack_at, r.data]);
-    const csv = [head, ...body].map((row) => row.map(csvCell).join(';')).join('\r\n');
+    sendCsv(res, 'riwayat', ['Waktu (waktu mall)', 'Mall', 'Robot', 'Jenis', 'Level', 'Pesan', 'Pertanyaan', 'Jawaban', 'Tujuan', 'Ditangani oleh', 'Ditangani pada', 'Data lengkap (JSON)'],
+      rows.map((r) => [r.at, r.mall, r.robot, r.type, r.level, r.message, r.question, r.answer, r.spot, r.ack_by, r.ack_at, r.data]));
+  }
+
+  /** GET /api/people.csv: the known-people list as a report. Never the face fingerprint (biometric data, UU PDP):
+   *  a full backup including it is the database backup (deploy/mac/backup.sh), not an export. */
+  function peopleCsv(user, res) {
+    requireManager(user);
+    const offset = (user.mall_id && db.prepare('SELECT utc_offset FROM malls WHERE id = ?').get(user.mall_id)?.utc_offset) || 420;
+    const zone = { 420: 'WIB', 480: 'WITA', 540: 'WIT' }[offset];
+    const local = (iso) => (iso ? new Date(Date.parse(iso) + offset * 60_000).toISOString().slice(0, 19).replace('T', ' ') : '');
+    const rows = db.prepare('SELECT * FROM people ORDER BY name COLLATE NOCASE').all().map((p) => {
+      const f = p.face && JSON.parse(p.face);
+      return [p.name, p.title, p.role, p.note, p.greeting, f ? 'Terdaftar' : 'Belum didaftarkan', local(f?.enrolled_at), f?.robot_name,
+        local(p.consent_at), p.consent_by, local(p.last_seen), p.last_seen_robot];
+    });
+    sendCsv(res, 'orang-dikenal', ['Nama', 'Panggilan', 'Peran', 'Keterangan untuk AI', 'Sapaan khusus', 'Wajah', `Wajah didaftarkan (${zone})`,
+      'Didaftarkan lewat robot', `Persetujuan dicatat (${zone})`, 'Persetujuan dicentang oleh', `Terakhir terlihat (${zone})`, 'Terakhir terlihat oleh robot'], rows);
+  }
+
+  function sendCsv(res, name, head, rows) {
+    const csv = [head, ...rows].map((row) => row.map(csvCell).join(';')).join('\r\n');
     res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Cache-Control': 'no-store',
-      'Content-Disposition': `attachment; filename="timo-riwayat-${now().slice(0, 10)}.csv"` });
+      'Content-Disposition': `attachment; filename="timo-${name}-${now().slice(0, 10)}.csv"` });
     res.end(`﻿${csv}\r\n`); // the BOM makes Excel read UTF-8 (é, emoji) correctly
   }
 
@@ -588,6 +607,7 @@ export function createApp(db, { retentionDays = 365 } = {}) {
 
     if (path === '/api/events' && M === 'GET') return send(res, 200, listEvents(user, q));
     if (path === '/api/events.csv' && M === 'GET') return eventsCsv(user, q, res);
+    if (path === '/api/people.csv' && M === 'GET') return peopleCsv(user, res);
     if ((m = /^\/api\/events\/(\d+)$/.exec(path)) && M === 'GET') {
       const row = db.prepare('SELECT id, mall_id FROM events WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Event tidak ditemukan');
       checkMall(user, row.mall_id);

@@ -496,3 +496,22 @@ test('history CSV export: filters, mall scope, Excel-safe cells, login required'
   assert.ok(!(await csv('type=conversation', mallB)).text.includes('HYPERLINK'));
   assert.equal((await csv('', {})).status, 401);
 });
+
+test('known-people CSV: report fields only, never the face fingerprint; managers and admin only', async () => {
+  const admin = await loginAs('admin@x.id');
+  const staff = await loginAs('staff@x.id');
+  const { id } = await (await fetch(`${base}/api/people`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...admin },
+    body: JSON.stringify({ name: 'Dewi Lestari', title: 'Bu', role: 'tamu VIP', note: '', greeting: '', consent: true }) })).json();
+  const vector = Array.from({ length: 128 }, (_, i) => 0.123456 + i / 1000);
+  assert.equal((await post(`/api/robot/people/${id}/face`, { model: 'sface-2021dec', vector, samples: 5, at: '2026-12-09T03:00:00Z' }, robotAuth)).status, 200);
+
+  const r = await fetch(`${base}/api/people.csv`, { headers: admin });
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('content-disposition'), /timo-orang-dikenal-/);
+  const text = await r.text();
+  assert.ok(text.startsWith('Nama;Panggilan;Peran'));
+  assert.ok(text.includes('Dewi Lestari;Bu;tamu VIP;;;Terdaftar;2026-12-09 10:00:00;Timo A;')); // admin: WIB
+  assert.ok(!/vector|sface|0\.123456|0\.124456/.test(text)); // no fingerprint numbers, no model
+  assert.equal((await fetch(`${base}/api/people.csv`, { headers: staff })).status, 403);
+  assert.equal((await fetch(`${base}/api/people.csv`)).status, 401);
+});
