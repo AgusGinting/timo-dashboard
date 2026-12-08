@@ -859,3 +859,21 @@ kbd { font: inherit; font-size: .85em; font-weight: 600; border: 1px solid var(-
 .map-view .robot-dot.stale circle, .map-view .robot-dot.stale polygon { fill: #8b9099; }
 .map-view .robot-dot.stale line { stroke: #8b9099; }
 .robot-where { display: block; color: var(--ink); margin-bottom: .2rem; }
+/* big map: the robot panel grown to the whole screen, showing only the map section */
+.map-side { display: contents; } /* plain flow in the panel; the right-hand column in the big map */
+.drawer.map-big { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; border: 0; }
+.drawer.map-big #drawerBody > :not(#robotMap) { display: none; }
+.drawer.map-big #robotMap { margin-top: 0; }
+.drawer.map-big .map-frame { width: min(100%, calc((100dvh - 13rem) * var(--ar, 1.33))); margin-inline: auto; } /* phone: one column */
+@media (min-width: 761px) {
+  /* desktop: the map takes every pixel left of a fixed legend column, as large as its shape allows (like object-fit: contain), centered */
+  .drawer.map-big #drawerBody { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 1rem; }
+  .drawer.map-big #robotMap { flex: 1; min-height: 0; display: grid; gap: 0 1.75rem;
+    grid-template-columns: minmax(0, 1fr) clamp(18rem, 24vw, 22.5rem); grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "map head" "map rest"; }
+  .drawer.map-big .map-head { display: block; grid-area: head; }
+  .drawer.map-big .map-rest { display: block; grid-area: rest; overflow-y: auto; overscroll-behavior: contain; padding-right: .25rem; }
+  .drawer.map-big .map-view { grid-area: map; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+  .drawer.map-big .map-stage { container-type: size; min-height: 0; display: grid; place-items: center; }
+  .drawer.map-big .map-frame { width: min(100cqw, 100cqh * var(--ar, 1.33)); margin: 0; }
+}

@@ -846,6 +846,7 @@ let robotDetail = null;
 
 function openDrawer(what, title, sub, html) {
   drawerFor = what;
+  drawer.classList.remove('map-big'); // every panel opens at its normal size
   $('#drawerTitle').textContent = title;
   $('#drawerSub').innerHTML = sub;
   $('#drawerBody').innerHTML = html;
@@ -854,8 +855,24 @@ function openDrawer(what, title, sub, html) {
   if (!drawer.open) drawer.showModal();
 }
 drawer.addEventListener('close', () => { drawerFor = null; robotDetail = null; spotEdit = null; tip.hidden = true; });
-drawer.addEventListener('cancel', (e) => { if (spotEdit?.form) { e.preventDefault(); closeSpotForm(); } }); // Esc closes the spot form first
-drawer.addEventListener('click', (e) => { if (e.target === drawer || e.target.closest('[data-close]')) drawer.close(); }); // backdrop or Tutup
+// Esc closes the spot form first, then the big map, then the panel
+drawer.addEventListener('cancel', (e) => {
+  if (spotEdit?.form) { e.preventDefault(); closeSpotForm(); } else if (mapBig()) { e.preventDefault(); setMapBig(false); }
+});
+drawer.addEventListener('click', (e) => { // backdrop or Tutup (which only shrinks the big map back into the panel)
+  if (e.target.closest('[data-close]') && mapBig()) setMapBig(false);
+  else if (e.target === drawer || e.target.closest('[data-close]')) drawer.close();
+});
+
+// the big map is the same panel grown to fill the screen with only the map in it, so the live marker,
+// the spot editor and the scale maths (all based on the image's on-screen box) work unchanged at the larger size
+const mapBig = () => drawer.classList.contains('map-big');
+function setMapBig(on) {
+  drawer.classList.toggle('map-big', on);
+  renderMap(); // relabels the toggle
+  $('[data-map-big]')?.focus();
+  $('#drawerBody').scrollTop = 0;
+}
 
 document.addEventListener('click', (e) => {
   const r = e.target.closest('[data-robot]');
@@ -941,9 +958,10 @@ function mapSection(r, map) {
           <button class="small" data-spot-del="${i}" aria-label="Hapus ${esc(s.name)}">Hapus</button></span>`
         : `<small class="muted">x ${num(s.x)} m, y ${num(s.y)} m</small>`}</li>`).join('')}</ol>`
     : '<p class="empty">Belum ada titik lokasi di peta ini.</p>';
-  const tools = !canEditSpots(map) ? '' : ed
-    ? '<div class="map-tools"><button class="small" data-spot-add>Tambah titik</button><button class="small" data-spot-done>Selesai mengubah</button></div>'
-    : '<div class="map-tools"><button class="small" data-spot-edit>Ubah titik lokasi</button></div>';
+  const big = mapBig();
+  const tools = `<div class="map-tools"><button class="small" data-map-big aria-label="${big ? 'Kecilkan peta, kembali ke panel robot' : 'Perbesar peta ke layar penuh'}">${big ? 'Kecilkan peta' : 'Perbesar peta'}</button>
+    ${!canEditSpots(map) ? '' : ed ? '<button class="small" data-spot-add>Tambah titik</button><button class="small" data-spot-done>Selesai mengubah</button>'
+      : '<button class="small" data-spot-edit>Ubah titik lokasi</button>'}</div>`;
   const img = `<img id="mapImg" src="${src}" width="${map.width}" height="${map.height}" alt="${esc(`Peta ${map.map_name || ''} dari ${r.name}`)}">
     <svg id="mapMarks" ${ed ? 'class="editable"' : ''} viewBox="0 0 ${map.width} ${map.height}" preserveAspectRatio="none" aria-hidden="true"></svg>
     ${calibrated(map) ? `<svg class="robot-layer" viewBox="0 0 ${map.width} ${map.height}" preserveAspectRatio="none" aria-hidden="true">${robotMarkerSvg(map)}</svg>` : ''}`;
@@ -960,13 +978,14 @@ function mapSection(r, map) {
       <p id="spotError" class="error" role="alert"></p>
       <div class="drawer-actions"><button type="submit">Simpan titik</button><button type="button" data-spot-cancel>Batal</button></div>
     </form>`;
-  return `<h3>Peta${map.map_name ? ` “${esc(map.map_name)}”` : ''}</h3>
-    <p class="muted map-meta">Dikirim robot ${esc(ago(map.at))}. Gambar ${num(map.width)} × ${num(map.height)} piksel.</p>${tools}
-    <figure class="map-view">
-      ${ed ? `<div class="map-frame">${img}</div>` : `<a class="map-frame" href="${src}" target="_blank" rel="noopener" title="Buka peta ukuran penuh">${img}</a>`}
+  // the two .map-side wrappers only matter in the big map (they become the right-hand column); elsewhere they are display: contents
+  return `<div class="map-side map-head"><h3>Peta${map.map_name ? ` “${esc(map.map_name)}”` : ''}</h3>
+    <p class="muted map-meta">Dikirim robot ${esc(ago(map.at))}. Gambar ${num(map.width)} × ${num(map.height)} piksel.</p>${tools}</div>
+    <figure class="map-view" style="--ar: ${map.width / map.height}">
+      <div class="map-stage">${ed ? `<div class="map-frame">${img}</div>` : `<a class="map-frame" href="${src}" target="_blank" rel="noopener" title="Buka peta ukuran penuh">${img}</a>`}</div>
       <figcaption>${calibrated(map) ? '<span id="robotWhere" class="robot-where"></span>' : ''}<span id="mapNote" class="muted"></span></figcaption>
-    </figure>${form}
-    <h4 class="spot-head">Titik lokasi dan urutan patroli (${n})</h4>${spots}`;
+    </figure>
+    <div class="map-side map-rest">${form}<h4 class="spot-head">Titik lokasi dan urutan patroli (${n})</h4>${spots}</div>`;
 }
 
 function renderMap() {
@@ -1023,7 +1042,8 @@ $('#drawerBody').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b || !robotDetail) return;
   const map = robotDetail.map;
-  if (b.matches('[data-spot-edit]')) { spotEdit = { robotId: robotDetail.id, form: null, drag: null }; renderMap(); $('[data-spot-add]').focus(); }
+  if (b.matches('[data-map-big]')) setMapBig(!mapBig());
+  else if (b.matches('[data-spot-edit]')) { spotEdit = { robotId: robotDetail.id, form: null, drag: null }; renderMap(); $('[data-spot-add]').focus(); }
   else if (b.matches('[data-spot-done]')) { spotEdit = null; renderMap(); $('[data-spot-edit]').focus(); }
   else if (b.matches('[data-spot-add]')) openSpotForm(-1, worldAt({ px: map.width / 2, py: map.height / 2 }));
   else if (b.matches('[data-spot-open]')) openSpotForm(Number(b.dataset.spotOpen));
