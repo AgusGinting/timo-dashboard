@@ -32,6 +32,14 @@ const QKEY = "lower(trim(json_extract(e.data, '$.question')))"; // how questions
 const EVENT_SELECT = `SELECT e.id, e.robot_id, r.name AS robot_name, e.mall_id, m.name AS mall_name, e.type, e.level,
   e.message, e.data, e.at, e.ack_by, e.ack_at FROM events e JOIN robots r ON r.id = e.robot_id JOIN malls m ON m.id = e.mall_id`;
 
+const CSV_MAX = 100_000; // shortcut: one export is built in memory (~30 MB at most); stream it if a mall ever needs more rows
+/** ";" because Excel with Indonesian regional settings splits columns on it. Text a visitor said can start with = + - @,
+ *  which Excel would run as a formula, so such cells get a leading apostrophe. */
+const csvCell = (v) => {
+  let s = v == null ? '' : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
 const isAdmin = (u) => u.role === 'admin';
 const rowEvent = (r) => ({ ...r, data: JSON.parse(r.data) });
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -349,6 +357,22 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     return db.prepare(`${EVENT_SELECT} ${cond} ORDER BY e.id DESC LIMIT ${limit}`).all(...params).map(rowEvent);
   }
 
+  /** GET /api/events.csv: the same filters as Riwayat, every matching row (newest first), for Excel or Google Sheets. */
+  function eventsCsv(user, q, res) {
+    const { where, params } = eventWhere(user, q);
+    const local = (col) => `strftime('%Y-%m-%d %H:%M:%S', ${col}, ${OFF})`;
+    const rows = db.prepare(`SELECT ${local('e.at')} AS at, m.name AS mall, r.name AS robot, e.type, e.level, e.message,
+      json_extract(e.data, '$.question') AS question, json_extract(e.data, '$.answer') AS answer, json_extract(e.data, '$.spot') AS spot,
+      e.ack_by, CASE WHEN e.ack_at IS NULL THEN NULL ELSE ${local('e.ack_at')} END AS ack_at, e.data
+      FROM events e JOIN robots r ON r.id = e.robot_id JOIN malls m ON m.id = e.mall_id ${where} ORDER BY e.id DESC LIMIT ${CSV_MAX}`).all(...params);
+    const head = ['Waktu (waktu mall)', 'Mall', 'Robot', 'Jenis', 'Level', 'Pesan', 'Pertanyaan', 'Jawaban', 'Tujuan', 'Ditangani oleh', 'Ditangani pada', 'Data lengkap (JSON)'];
+    const body = rows.map((r) => [r.at, r.mall, r.robot, r.type, r.level, r.message, r.question, r.answer, r.spot, r.ack_by, r.ack_at, r.data]);
+    const csv = [head, ...body].map((row) => row.map(csvCell).join(';')).join('\r\n');
+    res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Cache-Control': 'no-store',
+      'Content-Disposition': `attachment; filename="timo-riwayat-${now().slice(0, 10)}.csv"` });
+    res.end(`﻿${csv}\r\n`); // the BOM makes Excel read UTF-8 (é, emoji) correctly
+  }
+
   function stats(user, q) {
     const { where, params } = eventWhere(user, q);
     const W = `FROM events e JOIN malls m ON m.id = e.mall_id ${where ? `${where} AND` : 'WHERE'}`;
@@ -563,6 +587,7 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     }
 
     if (path === '/api/events' && M === 'GET') return send(res, 200, listEvents(user, q));
+    if (path === '/api/events.csv' && M === 'GET') return eventsCsv(user, q, res);
     if ((m = /^\/api\/events\/(\d+)$/.exec(path)) && M === 'GET') {
       const row = db.prepare('SELECT id, mall_id FROM events WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Event tidak ditemukan');
       checkMall(user, row.mall_id);

@@ -109,7 +109,7 @@ Daftar lengkap jenis event ada di `STATUS.md` milik aplikasi robot (bagian "Kont
 ## Memakai dashboard
 
 - **Klik apa saja di Dashboard.** Ubin robot membuka panel detail: status, grafik baterai 24 jam, angka hari ini, peringatan, dan aktivitas terakhir. Angka "Hari ini", batang jam ramai, dan item aktivitas membuka Riwayat yang sudah tersaring atau detail event-nya.
-- **Riwayat** punya kolom cari (pertanyaan, jawaban, pesan, tujuan), filter cepat, dan daftar filter aktif yang bisa dihapus satu per satu. Klik baris untuk melihat detail event.
+- **Riwayat** punya kolom cari (pertanyaan, jawaban, pesan, tujuan), filter cepat, dan daftar filter aktif yang bisa dihapus satu per satu. Klik baris untuk melihat detail event. **Unduh CSV** mengunduh semua event yang cocok dengan filter yang sedang aktif (bukan hanya 100 baris di layar), maksimal 100.000 baris. Waktunya dalam waktu mall, dan kolomnya dipisah titik koma supaya langsung terbaca di Excel berbahasa Indonesia. Petugas dan pengelola hanya mendapat data mall mereka sendiri.
 - **Pertanyaan belum terjawab** (Statistik): salin pertanyaannya, tambahkan jawabannya ke info mall di aplikasi robot, lalu klik **Sudah ditambahkan ke info mall**. Pertanyaan itu hilang dari daftar dan muncul lagi hanya kalau robot masih belum bisa menjawabnya setelah itu. Bisa dibatalkan.
 - **Grafik baterai** diisi dari heartbeat, paling banyak satu titik tiap 5 menit per robot, disimpan 7 hari. Baterai 0 (belum ada data) tidak dicatat.
 - **Pintasan keyboard**: `1`–`5` pindah halaman, `/` cari di Riwayat, `Shift`+`D` tandai panggilan mendesak teratas sudah ditangani, `?` daftar pintasan, `Esc` tutup panel.

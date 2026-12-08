@@ -615,6 +615,12 @@ $('#historyBody').addEventListener('click', (e) => {
 });
 
 let historyShown = 0;
+// every event matching the current filters, not only the rows on screen; the server sends it as a download
+$('#csvBtn').onclick = () => {
+  location.href = `/api/events.csv?${historyParams()}`;
+  toast('CSV diunduh sesuai filter di atas. Bisa dibuka di Excel atau Google Sheets.');
+};
+
 async function loadHistory(more = false) {
   renderHistoryFilters();
   const p = historyParams();

@@ -85,7 +85,10 @@
           </form>
           <div id="quickChips" class="chips" role="group" aria-label="Filter cepat"></div>
           <div id="activeFilters" class="active-filters"></div>
-          <p id="historyCount" class="muted count-line" aria-live="polite"></p>
+          <div class="history-bar">
+            <p id="historyCount" class="muted count-line" aria-live="polite"></p>
+            <button type="button" id="csvBtn" class="small">Unduh CSV</button>
+          </div>
           <table class="rows history">
             <thead><tr><th>Waktu</th><th>Robot</th><th>Jenis</th><th>Isi</th><th>Ditangani</th></tr></thead>
             <tbody id="historyBody"></tbody>

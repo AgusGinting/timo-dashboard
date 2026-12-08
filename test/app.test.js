@@ -470,3 +470,29 @@ test('known people: robot list, consent, face enrol/forget, person_seen, auth, n
   assert.deepEqual((await (await robotGet()).json()).people, []);
   assert.equal((await face(id, { model: 'sface-2021dec', vector })).status, 404); // enrolling someone just deleted
 });
+
+test('history CSV export: filters, mall scope, Excel-safe cells, login required', async () => {
+  const admin = await loginAs('admin@x.id');
+  const mallB = await loginAs('b@x.id');
+  const csv = async (qs, who = admin) => {
+    const r = await fetch(`${base}/api/events.csv?${qs}`, { headers: who });
+    const bytes = Buffer.from(await r.arrayBuffer());
+    return { status: r.status, type: r.headers.get('content-type'), disp: r.headers.get('content-disposition'), bom: bytes.subarray(0, 3).toString('hex'), text: bytes.toString('utf8').replace(/^\uFEFF/, '') };
+  };
+  await post('/api/robot/events', event('conversation', 'info', { question: '=HYPERLINK("x")', answer: 'Lantai 2; dekat "lift"' }, '2026-12-09T03:00:00Z'), robotAuth);
+
+  const all = await csv('type=conversation');
+  assert.equal(all.status, 200);
+  assert.match(all.type, /^text\/csv/);
+  assert.match(all.disp, /attachment; filename="timo-riwayat-\d{4}-\d{2}-\d{2}\.csv"/);
+  assert.equal(all.bom, 'efbbbf'); // Excel needs it to read UTF-8
+  assert.ok(all.text.startsWith('Waktu (waktu mall);Mall;Robot;Jenis'));
+  const line = all.text.split('\r\n').find((l) => l.includes('HYPERLINK'));
+  assert.ok(line.startsWith('2026-12-09 10:00:00;')); // WIB
+  assert.ok(line.includes(`;"'=HYPERLINK(""x"")";"Lantai 2; dekat ""lift""";`)); // quoted, and not run as a formula
+  assert.ok(!all.text.split('\r\n').slice(1).some((l) => l && !l.includes(';conversation;')));
+
+  // a manager of mall B sees none of mall A's rows
+  assert.ok(!(await csv('type=conversation', mallB)).text.includes('HYPERLINK'));
+  assert.equal((await csv('', {})).status, 401);
+});
