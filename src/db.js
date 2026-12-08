@@ -83,6 +83,24 @@ CREATE TABLE IF NOT EXISTS robot_maps (
   at TEXT NOT NULL,
   received_at TEXT NOT NULL
 );
+-- people the robots recognise and greet by name. One list for every robot (robot-ai STATUS.md, "Orang yang dikenal").
+-- face = JSON {model, vector, samples, enrolled_at, robot_name}: a face fingerprint (numbers from the robot), never a photo.
+-- The vector goes to robots only; the browser never receives it.
+CREATE TABLE IF NOT EXISTS people (
+  id TEXT PRIMARY KEY,   -- "p_…", made here, never changes
+  name TEXT NOT NULL,
+  title TEXT NOT NULL,   -- Pak/Bu/Kak, or ""
+  role TEXT NOT NULL,
+  note TEXT NOT NULL,    -- for the AI
+  greeting TEXT NOT NULL,
+  consent_at TEXT NOT NULL, -- when someone confirmed the person agreed to be recognised (required to add a person)
+  consent_by TEXT NOT NULL,
+  face TEXT,
+  last_seen TEXT,        -- from person_seen events
+  last_seen_robot TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
 export const now = () => new Date().toISOString();

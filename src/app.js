@@ -37,7 +37,18 @@ const rowEvent = (r) => ({ ...r, data: JSON.parse(r.data) });
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const spotOut = (s, name) => ({ name, x: s.x, y: s.y, rotation: finite(s.rotation) ? s.rotation : 0, home: s.home === true,
   note: typeof s.note === 'string' ? s.note.trim().slice(0, 500) : '' });
-const readSpots = (json) => JSON.parse(json).map((s) => ({ note: '', ...s })); // spots stored before v0.6.0 have no note
+/** The editable fields of a known person; name is required. */
+function personFields(b) {
+  const text = (v, max, label) => {
+    const s = v == null ? '' : typeof v === 'string' ? v.trim() : fail(400, `${label} harus teks`);
+    return s.length > max ? fail(400, `${label} paling panjang ${max} karakter`) : s;
+  };
+  const name = text(b.name, 100, 'Nama');
+  if (!name) fail(400, 'Nama wajib diisi');
+  return { name, title: text(b.title, 20, 'Panggilan'), role: text(b.role, 60, 'Peran'), note: text(b.note, 500, 'Keterangan untuk AI'),
+    greeting: text(b.greeting, 200, 'Sapaan khusus') };
+}
+const readSpots =(json) => JSON.parse(json).map((s) => ({ note: '', ...s })); // spots stored before v0.6.0 have no note
 const shiftDay = (day, n) => new Date(Date.parse(day) + n * 86400_000).toISOString().slice(0, 10);
 
 function send(res, status, body, headers = {}) {
@@ -83,9 +94,10 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     loginFails.clear();
   }
 
+  /** mallId null = every client (the people list is shared by all malls). */
   function broadcast(mallId, msg) {
     const line = `data: ${JSON.stringify(msg)}\n\n`;
-    for (const c of clients) if (isAdmin(c.user) || c.user.mall_id === mallId) c.res.write(line);
+    for (const c of clients) if (mallId === null || isAdmin(c.user) || c.user.mall_id === mallId) c.res.write(line);
   }
 
   const eventById = (id) => rowEvent(db.prepare(`${EVENT_SELECT} WHERE e.id = ?`).get(id));
@@ -94,7 +106,7 @@ export function createApp(db, { retentionDays = 365 } = {}) {
 
   function robotFromToken(req) {
     const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1];
-    return (token && db.prepare('SELECT id, mall_id FROM robots WHERE token_hash = ?').get(sha256(token))) || fail(401, 'Token robot tidak dikenal');
+    return (token && db.prepare('SELECT id, mall_id, name FROM robots WHERE token_hash = ?').get(sha256(token))) || fail(401, 'Token robot tidak dikenal');
   }
 
   async function ingest(req, res) {
@@ -130,7 +142,43 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     const id = db.prepare('INSERT INTO events (robot_id, mall_id, type, level, message, data, at, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(robot.id, robot.mall_id, type, level, message, JSON.stringify(data), at, received).lastInsertRowid;
     broadcast(robot.mall_id, { kind: 'event', event: eventById(id) });
+    if (type === 'person_seen' && typeof data.person_id === 'string'
+      && db.prepare('UPDATE people SET last_seen = ?, last_seen_robot = ? WHERE id = ? AND (last_seen IS NULL OR last_seen < ?)')
+        .run(at, robot.name, data.person_id, at).changes) broadcast(null, { kind: 'people' });
     send(res, 200, { ok: true, id: Number(id) });
+  }
+
+  // ---------- people the robots recognise (one list for all robots; each robot replaces its own with it every 60 s) ----------
+
+  const peopleUpdatedAt = () => db.prepare("SELECT value FROM settings WHERE key = 'people_updated_at'").get()?.value ?? null;
+  function peopleChanged() {
+    db.prepare("INSERT INTO settings (key, value) VALUES ('people_updated_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(now());
+    broadcast(null, { kind: 'people' });
+  }
+
+  /** GET /api/robot/people: the whole list, face vectors included (robots only). */
+  function robotPeople(req, res) {
+    robotFromToken(req);
+    const people = db.prepare('SELECT id, name, title, role, note, greeting, face FROM people ORDER BY name COLLATE NOCASE').all().map((p) => {
+      const f = p.face && JSON.parse(p.face);
+      return { ...p, face: f ? { model: f.model, vector: f.vector, enrolled_at: f.enrolled_at, robot_name: f.robot_name } : null };
+    });
+    send(res, 200, { updated_at: peopleUpdatedAt(), people });
+  }
+
+  /** POST /api/robot/people/:id/face: a robot enrolled this person's face (staff menu → Kenali orang). Replaces any earlier face. */
+  async function enrollFace(req, res, id) {
+    const robot = robotFromToken(req);
+    const b = await readJson(req);
+    if (!db.prepare('SELECT 1 FROM people WHERE id = ?').get(id)) fail(404, 'Orang ini sudah dihapus di dashboard');
+    if (typeof b.model !== 'string' || !b.model.trim() || b.model.length > 64) fail(400, 'model wajib diisi');
+    if (!Array.isArray(b.vector) || b.vector.length < 64 || b.vector.length > 1024 || !b.vector.every(finite)) fail(400, 'vector harus berisi 64–1024 angka');
+    const t = Date.parse(b.at);
+    const face = { model: b.model.trim(), vector: b.vector, samples: Number.isInteger(b.samples) ? b.samples : null,
+      enrolled_at: Number.isNaN(t) ? now() : new Date(t).toISOString(), robot_name: robot.name };
+    db.prepare('UPDATE people SET face = ? WHERE id = ?').run(JSON.stringify(face), id);
+    peopleChanged();
+    send(res, 200, { ok: true });
   }
 
   /** POST /api/robot/map: the robot's current map image and saved spots. Only the latest per robot is kept. */
@@ -470,6 +518,42 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       broadcast(robot.mall_id, { kind: 'map', robot_id: robot.id });
       return send(res, 200, { updated_at: at, spots });
     }
+    // people the robots recognise: managers and admin only. The face vector never leaves the server towards a browser.
+    if (path === '/api/people' || path.startsWith('/api/people/')) {
+      requireManager(user);
+      const person = (id) => db.prepare('SELECT * FROM people WHERE id = ?').get(id) ?? fail(404, 'Orang tidak ditemukan');
+      if (path === '/api/people' && M === 'GET') {
+        return send(res, 200, db.prepare('SELECT * FROM people ORDER BY name COLLATE NOCASE').all().map((p) => {
+          const f = p.face && JSON.parse(p.face);
+          return { ...p, face: f ? { model: f.model, samples: f.samples, enrolled_at: f.enrolled_at, robot_name: f.robot_name } : null };
+        }));
+      }
+      if (path === '/api/people' && M === 'POST') {
+        const b = await readJson(req);
+        const p = personFields(b);
+        if (b.consent !== true) fail(400, 'Centang dulu bahwa orang ini sudah setuju wajahnya dikenali');
+        const id = `p_${newToken().slice(0, 12)}`;
+        db.prepare(`INSERT INTO people (id, name, title, role, note, greeting, consent_at, consent_by, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, p.name, p.title, p.role, p.note, p.greeting, now(), user.name, now());
+        peopleChanged();
+        return send(res, 200, { id });
+      }
+      const pm = /^\/api\/people\/([^/]+)(\/face)?$/.exec(path);
+      const id = pm && decodeURIComponent(pm[1]);
+      if (pm && !pm[2] && M === 'PUT') {
+        person(id);
+        const p = personFields(await readJson(req));
+        db.prepare('UPDATE people SET name = ?, title = ?, role = ?, note = ?, greeting = ? WHERE id = ?').run(p.name, p.title, p.role, p.note, p.greeting, id);
+      } else if (pm && !pm[2] && M === 'DELETE') {
+        person(id);
+        db.prepare('DELETE FROM people WHERE id = ?').run(id);
+      } else if (pm?.[2] && M === 'DELETE') { // forget the face only; the person stays on the list
+        person(id);
+        db.prepare('UPDATE people SET face = NULL WHERE id = ?').run(id);
+      } else fail(404, 'Tidak ditemukan');
+      peopleChanged(); // robots drop what was removed within 60 s
+      return send(res, 200, { ok: true });
+    }
     if ((m = /^\/api\/robots\/(\d+)\/battery$/.exec(path)) && M === 'GET') {
       const robot = db.prepare('SELECT id, mall_id FROM robots WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Robot tidak ditemukan');
       checkMall(user, robot.mall_id);
@@ -523,6 +607,9 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       if (path === '/api/robot/events' && req.method === 'POST') return await ingest(req, res);
       if (path === '/api/robot/map' && req.method === 'POST') return await ingestMap(req, res);
       if (path === '/api/robot/spots' && req.method === 'GET') return robotSpots(req, res);
+      if (path === '/api/robot/people' && req.method === 'GET') return robotPeople(req, res);
+      const face = /^\/api\/robot\/people\/([^/]+)\/face$/.exec(path);
+      if (face && req.method === 'POST') return await enrollFace(req, res, decodeURIComponent(face[1]));
       if (path === '/healthz') return send(res, 200, { ok: true });
       if (path.startsWith('/api/')) return await api(req, res, path, url.searchParams);
       const file = STATIC[path];

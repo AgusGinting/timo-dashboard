@@ -420,3 +420,53 @@ test('live pose WebSocket: auth, SSE to the robot\'s mall only, ping, limits, ne
   assert.equal(streamB.poses().length, 0); // mall B never sees mall A's robot
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events').get().n, eventsBefore); // nothing written
 });
+test('known people: robot list, consent, face enrol/forget, person_seen, auth, never a vector to the browser', async () => {
+  const admin = await loginAs('admin@x.id');
+  const staff = await loginAs('staff@x.id');
+  const robotGet = (headers = robotAuth) => fetch(`${base}/api/robot/people`, { headers });
+  const call = (method, path, body, who = admin) => fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...who }, body: body && JSON.stringify(body) });
+  const face = (id, body, headers = robotAuth) => post(`/api/robot/people/${id}/face`, body, headers);
+  const vector = Array.from({ length: 128 }, (_, i) => Math.sin(i) / 10);
+
+  assert.deepEqual(await (await robotGet()).json(), { updated_at: null, people: [] });
+  assert.equal((await robotGet({ Authorization: 'Bearer salah' })).status, 401);
+
+  const budi = { name: 'Budi Santoso', title: 'Pak', role: 'staf', note: 'manajer operasional, lantai 2', greeting: '' };
+  assert.equal((await call('POST', '/api/people', budi)).status, 400); // no consent
+  assert.equal((await call('POST', '/api/people', { ...budi, consent: true, name: ' ' })).status, 400);
+  assert.equal((await call('POST', '/api/people', { ...budi, consent: true }, staff)).status, 403);
+  const { id } = await (await call('POST', '/api/people', { ...budi, consent: true })).json();
+  assert.match(id, /^p_/);
+  let list = await (await robotGet()).json();
+  assert.ok(list.updated_at);
+  assert.deepEqual(list.people, [{ id, ...budi, face: null }]);
+
+  assert.equal((await face(id, { model: 'sface-2021dec', vector, samples: 5, at: '2026-12-09T09:58:00Z' }, { Authorization: 'Bearer salah' })).status, 401);
+  assert.equal((await face('p_tidakada', { model: 'sface-2021dec', vector, samples: 5 })).status, 404);
+  for (const bad of [{ model: '', vector }, { model: 'sface-2021dec', vector: vector.slice(0, 10) }, { model: 'sface-2021dec', vector: [...vector.slice(1), 'x'] }]) {
+    assert.equal((await face(id, bad)).status, 400);
+  }
+  const before = list.updated_at;
+  assert.equal((await face(id, { model: 'sface-2021dec', vector, samples: 5, at: '2026-12-09T09:58:00Z' })).status, 200);
+  list = await (await robotGet()).json();
+  assert.ok(list.updated_at >= before);
+  assert.deepEqual(list.people[0].face, { model: 'sface-2021dec', vector, enrolled_at: '2026-12-09T09:58:00.000Z', robot_name: 'Timo A' });
+
+  // the browser sees the face status, never the numbers
+  const [seen] = await get('/api/people', admin);
+  assert.deepEqual(seen.face, { model: 'sface-2021dec', samples: 5, enrolled_at: '2026-12-09T09:58:00.000Z', robot_name: 'Timo A' });
+  assert.ok(!JSON.stringify(seen).includes(String(vector[1])));
+  assert.equal(seen.consent_by, 'admin@x.id');
+
+  await post('/api/robot/events', { ...event('person_seen', 'info', { person_id: id, name: 'Budi Santoso', score: 0.82 }, '2026-12-09T10:05:00Z'), message: 'Budi Santoso' }, robotAuth);
+  const [after] = await get('/api/people', admin);
+  assert.deepEqual([after.last_seen, after.last_seen_robot], ['2026-12-09T10:05:00.000Z', 'Timo A']);
+
+  assert.equal((await call('PUT', `/api/people/${id}`, { ...budi, greeting: 'Selamat pagi, Pak Budi!' })).status, 200);
+  assert.equal((await call('DELETE', `/api/people/${id}/face`)).status, 200);
+  list = await (await robotGet()).json();
+  assert.deepEqual([list.people[0].face, list.people[0].greeting], [null, 'Selamat pagi, Pak Budi!']);
+  assert.equal((await call('DELETE', `/api/people/${id}`)).status, 200);
+  assert.deepEqual((await (await robotGet()).json()).people, []);
+  assert.equal((await face(id, { model: 'sface-2021dec', vector })).status, 404); // enrolling someone just deleted
+});

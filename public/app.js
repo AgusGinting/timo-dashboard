@@ -15,6 +15,7 @@ const TYPES = {
   trip: 'Pengantaran',
   patrol: 'Patroli',
   scale_check: 'Cek skala',
+  person_seen: 'Orang dikenal terlihat',
   test: 'Tes dari aplikasi',
 };
 const URGENT = new Set(['staff_requested', 'emergency_pressed']);
@@ -119,6 +120,7 @@ async function boot() {
   $('#main').hidden = false;
   $('#who').textContent = me.name;
   $('#who').title = ROLES[me.role];
+  $('[data-tab="people"]').hidden = me.role === 'staff'; // managers and admin only
   $('#typeSelect').innerHTML = '<option value="">Semua jenis</option>'
     + Object.entries(TYPES).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
   const today = new Date();
@@ -168,6 +170,7 @@ function showTab(name) {
   if (name === 'history') loadHistory().catch(showError);
   if (name === 'stats') loadStats().catch(showError);
   if (name === 'settings') renderSettings().catch(showError);
+  if (name === 'people') renderPeople().catch(showError);
 }
 
 $('#tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) { showTab(b.dataset.tab); window.scrollTo(0, 0); } };
@@ -404,6 +407,10 @@ function connectStream() {
   es.onmessage = (e) => {
     const msg = JSON.parse(e.data);
     if (msg.kind === 'robot') return scheduleRobots();
+    if (msg.kind === 'people') { // only the list is redrawn, so a half-filled form keeps its input
+      if (tab === 'people' && me.role !== 'staff') api('/api/people').then((p) => { people = p; renderPeopleList(); }).catch(showError);
+      return;
+    }
     if (msg.kind === 'pose') { // up to 1/s per moving robot: store it, and only move the marker if this robot's map is open
       storePose(msg.robot_id, msg.pose);
       const r = robots.find((x) => x.id === msg.robot_id);
@@ -1440,6 +1447,99 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === '?') {
     showKeys();
   }
+});
+
+// ---------- known people (face recognition; managers and admin) ----------
+// The server never sends the face vector to a browser; this page only knows whether a face is enrolled, from which robot and when.
+
+let people = [];
+let personEdit = null; // id of the person in the form, or null for a new one
+
+async function renderPeople() {
+  people = await api('/api/people');
+  const p = people.find((x) => x.id === personEdit);
+  if (!p) personEdit = null;
+  $('#tab-people').innerHTML = `
+    <h1>Orang dikenal</h1>
+    <p class="muted people-intro">Robot menyapa orang di daftar ini dengan namanya. Daftar ini berlaku untuk semua robot.
+      Dari wajah, yang disimpan hanya sidik wajah berupa angka, tidak pernah foto. Kalau orang atau data wajahnya dihapus di sini,
+      robot ikut melupakannya paling lambat 1 menit kemudian.</p>
+    <section class="section">
+      <div class="section-head"><h2>${p ? `Ubah ${esc(p.name)}` : 'Tambah orang'}</h2></div>
+      <form id="personForm" class="person-form">
+        <label>Nama <input name="name" required maxlength="100" autocomplete="off" value="${esc(p?.name)}"></label>
+        <label>Panggilan <input name="title" maxlength="20" list="titleList" placeholder="Pak, Bu, atau Kak" value="${esc(p?.title)}"></label>
+        <label>Peran <input name="role" maxlength="60" placeholder="Staf, tamu VIP, pelanggan" value="${esc(p?.role)}"></label>
+        <label class="wide">Keterangan untuk AI (boleh kosong)
+          <textarea name="note" rows="2" maxlength="500" placeholder="Misalnya: manajer operasional, kantornya di lantai 2">${esc(p?.note)}</textarea></label>
+        <label class="wide">Sapaan khusus (boleh kosong)
+          <input name="greeting" maxlength="200" placeholder="Kosongkan untuk sapaan biasa dengan nama" value="${esc(p?.greeting)}"></label>
+        ${p ? `<p class="wide muted">Persetujuan dicatat ${esc(fmt(p.consent_at))} oleh ${esc(p.consent_by)}.</p>`
+          : '<label class="check wide"><input type="checkbox" name="consent" required> Orang ini sudah setuju wajahnya dikenali</label>'}
+        <div class="wide form-actions"><button class="primary">${p ? 'Simpan perubahan' : 'Tambah orang'}</button>
+          ${p ? '<button type="button" data-person-cancel>Batal</button>' : ''}</div>
+      </form>
+      <datalist id="titleList"><option value="Pak"></option><option value="Bu"></option><option value="Kak"></option></datalist>
+    </section>
+    <section class="section"><div class="section-head"><h2>Daftar</h2></div><div id="peopleList"></div></section>`;
+  renderPeopleList();
+}
+
+function renderPeopleList() {
+  if (!$('#peopleList')) return;
+  $('#peopleList').innerHTML = people.length ? table(['Nama', 'Peran', 'Wajah', 'Terakhir terlihat', ''], people.map((p) => [
+    `<b>${esc([p.title, p.name].filter(Boolean).join(' '))}</b>${p.note ? `<br><small class="muted">${esc(p.note)}</small>` : ''}`,
+    esc(p.role || '–'),
+    p.face ? `Terdaftar dari ${esc(p.face.robot_name)}, ${esc(fmt(p.face.enrolled_at))}`
+      : '<span class="muted">Belum didaftarkan — daftarkan lewat robot: menu staf → Kenali orang</span>',
+    p.last_seen ? `${esc(ago(p.last_seen))}${p.last_seen_robot ? `, ${esc(p.last_seen_robot)}` : ''}` : '<span class="muted">Belum pernah</span>',
+    `<span class="row-actions"><button class="small" data-person-edit="${esc(p.id)}" aria-label="Ubah ${esc(p.name)}">Ubah</button>
+      ${p.face ? `<button class="small" data-person-unface="${esc(p.id)}" aria-label="Hapus data wajah ${esc(p.name)}">Hapus data wajah</button>` : ''}
+      <button class="small" data-person-del="${esc(p.id)}" aria-label="Hapus ${esc(p.name)} dari daftar">Hapus</button></span>`,
+  ])) : '<p class="empty">Belum ada orang di daftar. Tambahkan di atas, lalu daftarkan wajahnya lewat robot: menu staf → Kenali orang.</p>';
+}
+
+document.addEventListener('submit', async (e) => {
+  if (e.target.id !== 'personForm') return;
+  e.preventDefault();
+  showError();
+  const fd = new FormData(e.target);
+  const body = Object.fromEntries(['name', 'title', 'role', 'note', 'greeting'].map((k) => [k, fd.get(k)]));
+  try {
+    if (personEdit) await api(`/api/people/${encodeURIComponent(personEdit)}`, { method: 'PUT', body });
+    else await api('/api/people', { method: 'POST', body: { ...body, consent: fd.has('consent') } });
+    toast(personEdit ? `${body.name} disimpan.` : `${body.name} ditambahkan. Daftarkan wajahnya lewat robot: menu staf → Kenali orang.`);
+    personEdit = null;
+    await renderPeople();
+  } catch (err) { showError(err); }
+});
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-person-edit], [data-person-cancel], [data-person-unface], [data-person-del]');
+  if (!b) return;
+  const p = people.find((x) => x.id === (b.dataset.personEdit || b.dataset.personUnface || b.dataset.personDel));
+  try {
+    if (b.dataset.personEdit) {
+      personEdit = p.id;
+      await renderPeople();
+      $('#personForm').scrollIntoView({ block: 'nearest' });
+      $('#personForm [name=name]').focus();
+    } else if (b.matches('[data-person-cancel]')) {
+      personEdit = null;
+      await renderPeople();
+    } else if (b.dataset.personUnface) {
+      if (!confirm(`Hapus data wajah ${p.name}? Robot tidak akan mengenalinya lagi sampai wajahnya didaftarkan ulang.`)) return;
+      await api(`/api/people/${encodeURIComponent(p.id)}/face`, { method: 'DELETE' });
+      toast(`Data wajah ${p.name} dihapus.`);
+      await renderPeople();
+    } else {
+      if (!confirm(`Hapus ${p.name} dari daftar? Robot melupakan nama dan wajahnya paling lambat 1 menit lagi.`)) return;
+      await api(`/api/people/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+      if (personEdit === p.id) personEdit = null;
+      toast(`${p.name} dihapus dari daftar.`);
+      await renderPeople();
+    }
+  } catch (err) { showError(err); }
 });
 
 // ---------- settings ----------

@@ -650,8 +650,13 @@ code { font-size: .95rem; word-break: break-all; background: var(--surface); pad
   [data-style="ceria"] .side-foot button { color: var(--ink); border-color: var(--rule); white-space: nowrap; }
   [data-style="ceria"] .side-foot button:hover { background: var(--track); }
   [data-style="ceria"] .who { display: none; }
+  [data-style="ceria"] nav button { white-space: nowrap; }
   [data-style="ceria"] .urgent { top: 5rem; }
   :root[data-style="ceria"] body.has-urgent::after { inset: 0; }
+}
+@media (min-width: 761px) and (max-width: 1599px) { /* the top bar has no room for a sixth tab called "Orang dikenal" */
+  [data-style="ceria"] .tab-long { display: none; }
+  [data-style="ceria"] nav:has(> [data-tab="people"]:not([hidden])) button { padding-inline: .7rem; }
 }
 @media (min-width: 1181px) {
   [data-style="ceria"] .overview { grid-template-columns: minmax(0, 1fr) 26rem; grid-template-areas: "fleet fleet" "today live" "hours live"; grid-template-rows: auto auto 1fr; } [data-style="ceria"] :is(.live, .hours-today) { align-self: start; }
@@ -876,4 +881,22 @@ kbd { font: inherit; font-size: .85em; font-weight: 600; border: 1px solid var(-
   .drawer.map-big .map-view { grid-area: map; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
   .drawer.map-big .map-stage { container-type: size; min-height: 0; display: grid; place-items: center; }
   .drawer.map-big .map-frame { width: min(100cqw, 100cqh * var(--ar, 1.33)); margin: 0; }
+}
+/* known people */
+.people-intro { max-width: 46rem; }
+.person-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem 1rem; max-width: 56rem; }
+.person-form .wide { grid-column: 1 / -1; }
+.person-form textarea { font: inherit; color: inherit; padding: .5rem .6rem; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); resize: vertical; }
+.person-form .check { display: flex; align-items: flex-start; gap: .5rem; font-size: .95rem; color: var(--ink); }
+.person-form .check input { min-height: 0; margin-top: .2rem; }
+.person-form .form-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.person-form > p { margin: 0; }
+.row-actions { display: flex; flex-wrap: wrap; gap: .35rem; justify-content: flex-end; }
+@media (max-width: 760px) { .person-form { grid-template-columns: 1fr; } }
+/* six tabs on a phone (managers see "Orang dikenal"): short label, slightly smaller text so none is clipped */
+@media (max-width: 760px) {
+  .tab-long { display: none; }
+  nav:has(> [data-tab="people"]:not([hidden])) button { flex: 1 1 auto; min-width: 0; font-size: min(.78rem, 3.2vw); padding-inline: 0; }
+  :is([data-style="grid"], [data-style="cetak"]) nav:has(> [data-tab="people"]:not([hidden])) button { font-size: min(.72rem, 2.9vw); }
+  [data-style="brutal"] nav:has(> [data-tab="people"]:not([hidden])) button { font-size: min(.66rem, 2.7vw); }
 }
