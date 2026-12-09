@@ -515,3 +515,68 @@ test('known-people CSV: report fields only, never the face fingerprint; managers
   assert.equal((await fetch(`${base}/api/people.csv`, { headers: staff })).status, 403);
   assert.equal((await fetch(`${base}/api/people.csv`)).status, 401);
 });
+
+test('lanes: robot GET, editor PUT with validation and 409, board_tracks from the map upload, lanes_applied', async () => {
+  const [admin, managerB, staff] = [await loginAs('admin@x.id'), await loginAs('b@x.id'), await loginAs('staff@x.id')];
+  const robotGet = () => fetch(`${base}/api/robot/lanes`, { headers: robotAuth });
+  const put = (body, who = admin) => fetch(`${base}/api/robots/${robotA.id}/lanes`, { method: 'PUT', headers: { 'Content-Type': 'application/json', ...who }, body: JSON.stringify(body) });
+  // 64 × 48 px at 0.1 m: x from -3 to 3.4 m, y from -2 to 2.8 m
+  const tracks = [{ id: 1, type: 0, start: { x: -1, y: 0 }, end: { x: 2, y: 0 } }, { id: 2, start: { x: 'x' }, end: {} }];
+  assert.equal((await post('/api/robot/map', map({ resolution: 0.1, origin: { x: -3, y: -2, yaw: 0 }, board_tracks: tracks }), robotAuth)).status, 200);
+
+  assert.equal((await robotGet()).status, 200);
+  assert.deepEqual(await (await robotGet()).json(), { map_name: 'lantai1', updated_at: null, enabled: false, nodes: [], edges: [] });
+  assert.equal((await fetch(`${base}/api/robot/lanes`, { headers: { Authorization: 'Bearer salah' } })).status, 401);
+
+  let m = await get(`/api/robots/${robotA.id}/map`, admin);
+  assert.deepEqual(m.board_tracks, [tracks[0]]); // the malformed one is dropped, the map is still taken
+  assert.equal(m.lanes.updated_at, null);
+  assert.equal(m.lanes_applied, null);
+
+  const nodes = [{ id: 'n1', x: -1, y: 0 }, { id: 'n2', x: 1.5, y: 0 }, { id: 'n3', x: 1.5, y: 2 }];
+  const edges = [{ id: 'e1', from: 'n1', to: 'n2' }, { id: 'e2', from: 'n2', to: 'n3' }];
+  const good = { base_updated_at: null, enabled: true, nodes, edges };
+  for (const bad of [
+    { ...good, edges: [...edges, { id: 'e3', from: 'n3', to: 'n9' }] }, // to a missing node
+    { ...good, edges: [...edges, { id: 'e3', from: 'n3', to: 'n3' }] }, // to itself
+    { ...good, edges: [...edges, { id: 'e3', from: 'n2', to: 'n1' }] }, // the same lane again, reversed
+    { ...good, nodes: [...nodes, { id: 'n1', x: 0, y: 0 }] }, // duplicate node id
+    { ...good, nodes: [...nodes, { id: 'n4', x: 50, y: 0 }] }, // outside the map
+    { ...good, nodes: [...nodes, { id: 'n4', x: null, y: 0 }] },
+    { ...good, enabled: 'ya' },
+    { ...good, nodes: Array.from({ length: 501 }, (_, i) => ({ id: `n${i}`, x: 0, y: 0 })), edges: [] },
+  ]) assert.equal((await put(bad)).status, 400, JSON.stringify(bad).slice(0, 120));
+  assert.equal((await put(good, staff)).status, 403);
+  assert.equal((await put(good, managerB)).status, 403); // another mall's robot
+
+  const saved = await (await put(good)).json();
+  assert.ok(saved.updated_at);
+  assert.deepEqual(await (await robotGet()).json(), { map_name: 'lantai1', updated_at: saved.updated_at, enabled: true, nodes, edges });
+  assert.equal((await put(good)).status, 409); // base_updated_at null is stale now
+  assert.equal((await put({ ...good, base_updated_at: saved.updated_at, enabled: false })).status, 200);
+  assert.equal((await (await robotGet()).json()).enabled, false);
+
+  // a new map upload keeps the lanes; one without board_tracks (older app) stores none
+  assert.equal((await post('/api/robot/map', map({ resolution: 0.1, origin: { x: -3, y: -2, yaw: 0 } }), robotAuth)).status, 200);
+  m = await get(`/api/robots/${robotA.id}/map`, admin);
+  assert.equal(m.board_tracks, null);
+  assert.deepEqual(m.lanes.nodes, nodes);
+
+  await post('/api/robot/events', { ...event('lanes_applied', 'warning', { updated_at: saved.updated_at, ok: false, segments: 0, map_name: 'lantai1' }, '2026-12-09T05:00:00Z'),
+    message: 'Gagal menulis jalur ke papan navigasi' }, robotAuth);
+  m = await get(`/api/robots/${robotA.id}/map`, admin);
+  assert.equal(m.lanes_applied.level, 'warning');
+  assert.equal(m.lanes_applied.data.ok, false);
+  assert.ok((await get('/api/events?type=lanes_applied', admin)).length >= 1); // in Riwayat too
+});
+
+test('lanes_applied with data.restored (undo to the board\'s own AlphaMap tracks) is kept as reported', async () => {
+  const admin = await loginAs('admin@x.id');
+  await post('/api/robot/events', { ...event('lanes_applied', 'info', { restored: true, ok: true, segments: 2, map_name: 'lantai1' }, '2026-12-09T06:00:00Z'),
+    message: 'Jalur asli AlphaMap dikembalikan (2 ruas)' }, robotAuth);
+  const m = await get(`/api/robots/${robotA.id}/map`, admin);
+  assert.deepEqual(m.lanes_applied.data, { restored: true, ok: true, segments: 2, map_name: 'lantai1' }); // no updated_at: not an apply of a version
+  assert.equal(m.lanes_applied.level, 'info');
+  const [hist] = await get('/api/events?type=lanes_applied', admin);
+  assert.equal(hist.data.restored, true); // Riwayat labels it "Jalur asli AlphaMap dikembalikan"
+});

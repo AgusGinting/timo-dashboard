@@ -101,6 +101,16 @@ CREATE TABLE IF NOT EXISTS people (
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- the lane network a manager draws over a robot's map (robot-ai STATUS.md, "Jalur perjalanan"); the robot polls GET /api/robot/lanes.
+-- Its own table, so a new map upload never touches it.
+CREATE TABLE IF NOT EXISTS robot_lanes (
+  robot_id INTEGER PRIMARY KEY REFERENCES robots(id),
+  map_name TEXT,           -- the map the lanes were drawn on; the robot ignores lanes for another map
+  enabled INTEGER NOT NULL, -- "Robot wajib lewat jalur"
+  nodes TEXT NOT NULL,     -- JSON [{id, x, y}] in map meters
+  edges TEXT NOT NULL,     -- JSON [{id, from, to}], both directions
+  updated_at TEXT NOT NULL
+);
 `;
 
 export const now = () => new Date().toISOString();
@@ -116,6 +126,10 @@ export function openDb(path) {
   // added in v0.6.0 (spot sync); ADD COLUMN keeps existing maps. null = the spots were never stamped (older app)
   if (!db.prepare("SELECT 1 FROM pragma_table_info('robot_maps') WHERE name = 'spots_updated_at'").get()) {
     db.exec('ALTER TABLE robot_maps ADD COLUMN spots_updated_at TEXT');
+  }
+  // added in v0.12.0: virtual tracks already on the navigation board (e.g. from AlphaMap), JSON or null; shown read-only
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('robot_maps') WHERE name = 'board_tracks'").get()) {
+    db.exec('ALTER TABLE robot_maps ADD COLUMN board_tracks TEXT');
   }
   return db;
 }

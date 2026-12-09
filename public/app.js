@@ -16,6 +16,7 @@ const TYPES = {
   patrol: 'Patroli',
   scale_check: 'Cek skala',
   person_seen: 'Orang dikenal terlihat',
+  lanes_applied: 'Jalur diterapkan',
   test: 'Tes dari aplikasi',
 };
 const URGENT = new Set(['staff_requested', 'emergency_pressed']);
@@ -31,7 +32,8 @@ const num = (n) => Number(n || 0).toLocaleString('id-ID');
 const fmt = (iso) => (iso ? new Date(iso).toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 const hm = (iso) => new Date(iso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const typeLabel = (t) => TYPES[t] || t;
+// takes a type, or a whole event when its data changes the label (a lanes_applied that restored the board's own tracks is an undo, not an apply)
+const typeLabel = (t) => (t?.type === 'lanes_applied' && t.data?.restored === true ? 'Jalur asli AlphaMap dikembalikan' : TYPES[t?.type ?? t] || t?.type || t);
 const rtf = new Intl.RelativeTimeFormat('id', { numeric: 'auto' });
 const STYLES = { ceria: 'Ceria', kendali: 'Ruang kendali', lobi: 'Lobi', grid: 'Grid', cetak: 'Cetak biru', brutal: 'Brutal', butik: 'Butik', papan: 'Papan petunjuk' };
 if (STYLES[localStorage.getItem('timo-style')]) document.documentElement.dataset.style = localStorage.getItem('timo-style');
@@ -299,7 +301,7 @@ function renderTimeline(newId) {
     if (e.level !== 'info' && e.ack_at) detail += ` <span class="tag">ditangani ${esc(e.ack_by)}</span>`;
     return `<li class="${kind} ${e.id === newId ? 'new' : ''}">
       <time datetime="${esc(e.at)}" title="${esc(fmt(e.at))}">${hm(e.at)}</time>
-      <p class="what"><button class="tl-open" data-event="${e.id}">${esc(typeLabel(e.type))}</button> <span>${esc(e.robot_name)}</span></p>
+      <p class="what"><button class="tl-open" data-event="${e.id}">${esc(typeLabel(e))}</button> <span>${esc(e.robot_name)}</span></p>
       ${detail ? `<p class="detail">${detail}</p>` : ''}
     </li>`;
   }).join('') : '<li class="empty">Belum ada aktivitas. Sapaan, percakapan, dan pengantaran muncul di sini begitu terjadi.</li>';
@@ -367,7 +369,7 @@ function feedItem(a) {
   return `<li class="${a.ack_at ? 'done' : a.level}">
     <p class="time">${hm(a.at)}<small>${dayLabel(a.at)}</small></p>
     <div>
-      <h3><button class="link" data-event="${a.id}">${esc(typeLabel(a.type))}</button></h3>
+      <h3><button class="link" data-event="${a.id}">${esc(typeLabel(a))}</button></h3>
       <p class="where"><span class="level">${LEVELS[a.level]}</span>, ${where(a)}</p>
       ${a.message ? `<p class="msg">${esc(a.message)}</p>` : ''}
       ${a.data?.question ? `<blockquote>“${esc(a.data.question)}”</blockquote>` : ''}
@@ -387,7 +389,7 @@ document.addEventListener('click', async (e) => {
     upsertAlert(ev);
     upsertTimeline(ev);
     if (drawerFor?.kind === 'event' && drawerFor.id === ev.id) renderEventDrawer(ev);
-    toast(`${typeLabel(ev.type)} dari ${ev.robot_name} ditandai ditangani.`);
+    toast(`${typeLabel(ev)} dari ${ev.robot_name} ditandai ditangani.`);
   } catch (err) { showError(err); b.disabled = false; }
 });
 
@@ -422,11 +424,13 @@ function connectStream() {
       if (drawerFor?.kind === 'robot' && drawerFor.id === msg.robot_id && robotDetail) {
         api(`/api/robots/${msg.robot_id}/map`).then((map) => {
           // a form being filled in is not wiped; if the spots changed underneath it, saving gets a 409 and reloads
-          if (drawerFor?.id !== msg.robot_id || !robotDetail || spotEdit?.form || spotEdit?.drag || spotEdit?.listDrag) return;
+          if (drawerFor?.id !== msg.robot_id || !robotDetail || spotEdit?.form || spotEdit?.drag || spotEdit?.listDrag || laneEdit?.drag) return;
           // our own save echoes back here; re-rendering it again would drop the keyboard focus
-          if (map.at === robotDetail.map?.at && map.spots_updated_at === robotDetail.map?.spots_updated_at) return;
-          robotDetail.map = map;
-          renderMap();
+          if (map.at === robotDetail.map?.at && map.spots_updated_at === robotDetail.map?.spots_updated_at
+            && map.lanes.updated_at === robotDetail.map?.lanes?.updated_at) return;
+          const keepDraft = laneEdit && laneDirty(); // an unsaved lane draft stays; saving it then gets a 409 and reloads
+          robotDetail.map = keepDraft ? { ...map, lanes: robotDetail.map.lanes } : map;
+          if (laneEdit && !keepDraft) startLaneEdit(); else renderMap();
         }).catch(showError);
       }
       return;
@@ -442,6 +446,10 @@ function connectStream() {
     if (drawerFor?.kind === 'robot' && drawerFor.id === ev.robot_id && robotDetail) {
       robotDetail.events = [ev, ...robotDetail.events.filter((x) => x.id !== ev.id)].slice(0, 15);
       updateRobotDrawer();
+      if (ev.type === 'lanes_applied' && robotDetail.map) { // only the status line changes, so a drawing in progress is untouched
+        robotDetail.map.lanes_applied = { at: ev.at, level: ev.level, message: ev.message, data: ev.data };
+        if ($('#laneApplied')) $('#laneApplied').innerHTML = laneApplied(robotDetail.map); else if (!spotEdit && !laneEdit) renderMap();
+      }
     }
     if (['greeting', 'conversation', 'trip'].includes(ev.type) && tab === 'overview') scheduleOverview();
     if (ev.level === 'info') return;
@@ -452,7 +460,7 @@ function connectStream() {
 function notify(ev) {
   beep(URGENT.has(ev.type) ? 3 : 1);
   if (soundOn && window.Notification?.permission === 'granted') {
-    new Notification(`${URGENT_TITLE[ev.type] || typeLabel(ev.type)}: ${ev.robot_name}`, {
+    new Notification(`${URGENT_TITLE[ev.type] || typeLabel(ev)}: ${ev.robot_name}`, {
       body: ev.data?.question || ev.message || '',
       tag: `ev${ev.id}`,
       requireInteraction: URGENT.has(ev.type),
@@ -632,7 +640,7 @@ async function loadHistory(more = false) {
   const html = rows.map((e) => `<tr class="${e.level}">
     <td data-label="Waktu"><button class="link" data-event="${e.id}">${fmt(e.at)}</button></td>
     <td data-label="Robot">${esc(e.robot_name)}</td>
-    <td data-label="Jenis">${esc(typeLabel(e.type))}${e.level !== 'info' ? `<br><span class="muted">${LEVELS[e.level]}</span>` : ''}</td>
+    <td data-label="Jenis">${esc(typeLabel(e))}${e.level !== 'info' ? `<br><span class="muted">${LEVELS[e.level]}</span>` : ''}</td>
     <td data-label="Isi">${detail(e)}</td>
     <td data-label="Ditangani">${e.ack_at ? esc(e.ack_by) : e.level === 'info' ? '' : '<span class="muted">Belum</span>'}</td></tr>`).join('');
   if (more) $('#historyBody').insertAdjacentHTML('beforeend', html);
@@ -867,10 +875,12 @@ function openDrawer(what, title, sub, html) {
   tip.hidden = true;
   if (!drawer.open) drawer.showModal();
 }
-drawer.addEventListener('close', () => { drawerFor = null; robotDetail = null; spotEdit = null; tip.hidden = true; });
-// Esc closes the spot form first, then the big map, then the panel
+drawer.addEventListener('close', () => { drawerFor = null; robotDetail = null; spotEdit = null; laneEdit = null; tip.hidden = true; });
+// Esc closes the spot form (or drops the lane selection) first, then the big map, then the panel
 drawer.addEventListener('cancel', (e) => {
-  if (spotEdit?.form) { e.preventDefault(); closeSpotForm(); } else if (mapBig()) { e.preventDefault(); setMapBig(false); }
+  if (spotEdit?.form) { e.preventDefault(); closeSpotForm(); } else if (laneEdit?.sel) { e.preventDefault(); laneEdit.sel = null; renderMap(); }
+  else if (laneEdit && laneDirty()) { e.preventDefault(); toast('Jalur belum disimpan. Tekan Simpan jalur, atau Selesai untuk membuang perubahan.'); }
+  else if (mapBig()) { e.preventDefault(); setMapBig(false); }
 });
 drawer.addEventListener('click', (e) => { // backdrop or Tutup (which only shrinks the big map back into the panel)
   if (e.target.closest('[data-close]') && mapBig()) setMapBig(false);
@@ -906,6 +916,7 @@ async function openRobot(id) {
   ]);
   robotDetail = { id, events, todayStats, battery, map };
   spotEdit = null;
+  laneEdit = null;
   storePose(id, map?.pose);
   openDrawer({ kind: 'robot', id }, r.name, '', `
     <dl id="robotFacts" class="facts"></dl>
@@ -939,7 +950,7 @@ function updateRobotDrawer() {
   const open = alerts.filter((a) => a.robot_id === r.id && !a.ack_at);
   $('#robotAlerts').innerHTML = open.length ? `<h3>Perlu ditangani</h3><ol class="feed">${open.map(feedItem).join('')}</ol>` : '';
   $('#robotActivity').innerHTML = robotDetail.events.length ? robotDetail.events.map((e) => `<li>
-    <button class="link" data-event="${e.id}"><time datetime="${esc(e.at)}">${dayLabel(e.at) === 'Hari ini' ? '' : `${dayLabel(e.at)} `}${hm(e.at)}</time> ${esc(typeLabel(e.type))}</button>
+    <button class="link" data-event="${e.id}"><time datetime="${esc(e.at)}">${dayLabel(e.at) === 'Hari ini' ? '' : `${dayLabel(e.at)} `}${hm(e.at)}</time> ${esc(typeLabel(e))}</button>
     <span class="muted">${eventSummary(e)}</span></li>`).join('') : '<li class="empty">Belum ada aktivitas.</li>';
 }
 
@@ -972,11 +983,12 @@ function mapSection(r, map) {
         : `<small class="muted">x ${num(s.x)} m, y ${num(s.y)} m</small>`}</li>`).join('')}</ol>`
     : '<p class="empty">Belum ada titik lokasi di peta ini.</p>';
   const big = mapBig();
+  const led = editingLanes(r, map);
   const tools = `<div class="map-tools"><button class="small" data-map-big aria-label="${big ? 'Kecilkan peta, kembali ke panel robot' : 'Perbesar peta ke layar penuh'}">${big ? 'Kecilkan peta' : 'Perbesar peta'}</button>
     ${!canEditSpots(map) ? '' : ed ? '<button class="small" data-spot-add>Tambah titik</button><button class="small" data-spot-done>Selesai mengubah</button>'
-      : '<button class="small" data-spot-edit>Ubah titik lokasi</button>'}</div>`;
+      : led ? laneTools() : '<button class="small" data-spot-edit>Ubah titik lokasi</button><button class="small" data-lane-edit>Ubah jalur</button>'}</div>`;
   const img = `<img id="mapImg" src="${src}" width="${map.width}" height="${map.height}" alt="${esc(`Peta ${map.map_name || ''} dari ${r.name}`)}">
-    <svg id="mapMarks" ${ed ? 'class="editable"' : ''} viewBox="0 0 ${map.width} ${map.height}" preserveAspectRatio="none" aria-hidden="true"></svg>
+    <svg id="mapMarks" ${ed || led ? 'class="editable"' : ''} viewBox="0 0 ${map.width} ${map.height}" preserveAspectRatio="none" aria-hidden="true"></svg>
     ${calibrated(map) ? `<svg class="robot-layer" viewBox="0 0 ${map.width} ${map.height}" preserveAspectRatio="none" aria-hidden="true">${robotMarkerSvg(map)}</svg>` : ''}`;
   const spot = f && (f.i >= 0 ? map.spots[f.i] : { name: '', note: '', home: false });
   const form = !f ? '' : `<form id="spotForm" class="spot-form" aria-labelledby="spotFormTitle">
@@ -995,10 +1007,10 @@ function mapSection(r, map) {
   return `<div class="map-side map-head"><h3>Peta${map.map_name ? ` “${esc(map.map_name)}”` : ''}</h3>
     <p class="muted map-meta">Dikirim robot ${esc(ago(map.at))}. Gambar ${num(map.width)} × ${num(map.height)} piksel.</p>${tools}</div>
     <figure class="map-view" style="--ar: ${map.width / map.height}">
-      <div class="map-stage">${ed ? `<div class="map-frame">${img}</div>` : `<a class="map-frame" href="${src}" target="_blank" rel="noopener" title="Buka peta ukuran penuh">${img}</a>`}</div>
+      <div class="map-stage">${ed || led ? `<div class="map-frame">${img}</div>` : `<a class="map-frame" href="${src}" target="_blank" rel="noopener" title="Buka peta ukuran penuh">${img}</a>`}</div>
       <figcaption>${calibrated(map) ? '<span id="robotWhere" class="robot-where"></span>' : ''}<span id="mapNote" class="muted"></span></figcaption>
     </figure>
-    <div class="map-side map-rest">${form}<h4 class="spot-head">Titik lokasi dan urutan patroli (${n})</h4>${spots}</div>`;
+    <div class="map-side map-rest">${form}${calibrated(map) ? lanePanel(map, led) : ''}<h4 class="spot-head">Titik lokasi dan urutan patroli (${n})</h4>${spots}</div>`;
 }
 
 function renderMap() {
@@ -1057,6 +1069,20 @@ $('#drawerBody').addEventListener('click', (e) => {
   const map = robotDetail.map;
   if (b.matches('[data-map-big]')) setMapBig(!mapBig());
   else if (b.matches('[data-spot-edit]')) { spotEdit = { robotId: robotDetail.id, form: null, drag: null }; renderMap(); $('[data-spot-add]').focus(); }
+  else if (b.matches('[data-lane-edit]')) startLaneEdit();
+  else if (b.matches('[data-lane-undo]')) laneUndo();
+  else if (b.matches('[data-lane-del]')) laneDeleteSelected();
+  else if (b.matches('[data-lane-save]')) saveLanes();
+  else if (b.matches('[data-lane-restore]')) { // the undo: switch off and save; the lanes stay stored for next time
+    if (!confirm('Kembalikan jalur asli AlphaMap di robot? Sakelar "Robot wajib lewat jalur" dimatikan dan disimpan, lalu robot berjalan bebas lagi dalam ±1 menit. Lorong yang digambar tetap tersimpan.'
+      + (laneDirty() ? ' Perubahan lain yang belum disimpan ikut tersimpan.' : ''))) return;
+    laneChange(() => { laneEdit.enabled = false; });
+    saveLanes();
+  }
+  else if (b.matches('[data-lane-done]')) {
+    if (laneDirty() && !confirm('Perubahan jalur belum disimpan. Buang perubahan itu?')) return;
+    laneEdit = null; renderMap(); $('[data-lane-edit]')?.focus();
+  }
   else if (b.matches('[data-spot-done]')) { spotEdit = null; renderMap(); $('[data-spot-edit]').focus(); }
   else if (b.matches('[data-spot-add]')) openSpotForm(-1, worldAt({ px: map.width / 2, py: map.height / 2 }));
   else if (b.matches('[data-spot-open]')) openSpotForm(Number(b.dataset.spotOpen));
@@ -1096,7 +1122,7 @@ $('#drawerBody').addEventListener('input', (e) => { // typing x/y moves the draf
 // on the map: click/tap = new point there (or move the open form's point), drag a pin = move it, click a pin = edit it
 $('#drawerBody').addEventListener('pointerdown', (e) => {
   const svg = e.target.closest?.('#mapMarks.editable');
-  if (!svg || e.button > 0) return;
+  if (!svg || e.button > 0 || !spotEdit) return; // the lane editor has its own handlers
   const pin = !spotEdit.form && e.target.closest('[data-i]');
   spotEdit.drag = { i: pin ? Number(pin.dataset.i) : null, x0: e.clientX, y0: e.clientY, moved: false, p: null };
   svg.setPointerCapture(e.pointerId);
@@ -1196,8 +1222,9 @@ function updateMapMarks(r, map) {
   const at = map.spots.map((s, i) => (ed && spotEdit.drag?.i === i && spotEdit.drag.p) || mapToPixel(map, s.x, s.y));
   // the patrol route: through the spots in list order, back to the first
   const route = at.filter(inside);
-  let marks = route.length > 1
-    ? `<polygon class="route" points="${route.map((p) => `${p.px.toFixed(1)},${p.py.toFixed(1)}`).join(' ')}" stroke-width="${u / 5}" stroke-dasharray="${u / 1.2} ${u / 2}"/>` : '';
+  const lanes = laneMarks(r, map, u); // under the pins; while drawing lanes, their nodes go on top so they can be grabbed
+  let marks = lanes.under + (route.length > 1
+    ? `<polygon class="route" points="${route.map((p) => `${p.px.toFixed(1)},${p.py.toFixed(1)}`).join(' ')}" stroke-width="${u / 5}" stroke-dasharray="${u / 1.2} ${u / 2}"/>` : '');
   marks += map.spots.map((s, i) => {
     if (ed && spotEdit.form?.i === i) return ''; // drawn as the draft below
     const p = at[i];
@@ -1215,13 +1242,225 @@ function updateMapMarks(r, map) {
       marks += `<circle class="draft" cx="${p.px}" cy="${p.py}" r="${u * 1.2}" stroke-width="${u / 3}" stroke-dasharray="${u / 1.5} ${u / 2.5}"/>`;
     }
   }
-  $('#mapMarks').innerHTML = marks;
-  note.textContent = ed
+  $('#mapMarks').innerHTML = marks + lanes.over;
+  const tracksNote = map.board_tracks?.length ? ' Abu-abu putus-putus: jalur bawaan papan navigasi (hanya dilihat).' : '';
+  note.textContent = (ed
     ? (spotEdit.form ? 'Lingkaran putus-putus: posisi titik yang sedang diisi. Klik atau ketuk peta untuk memindahkannya.'
       : 'Klik atau ketuk peta untuk menambah titik di sana. Seret pin untuk memindahkannya, klik pin untuk mengubah nama atau keterangannya.')
-    : `Pin biru: lokasi tersimpan, bintang: titik tunggu. ${route.length > 1 ? 'Nomor dan garis putus-putus: urutan patroli.' : ''}`;
+    : editingLanes(r, map) ? 'Klik tempat kosong untuk menambah simpang; kalau ada simpang terpilih, lorong langsung tersambung ke sana. Klik simpang lalu simpang lain untuk menyambungnya. Seret simpang untuk memindahkannya. Esc melepas pilihan.'
+      : `Pin biru: lokasi tersimpan, bintang: titik tunggu. ${route.length > 1 ? 'Nomor dan garis putus-putus biru: urutan patroli.' : ''}${laneView(map).edges.length ? ' Garis hijau: jalur perjalanan.' : ''}`) + tracksNote;
   placeRobot(r, map);
 }
+
+// ---------- lane network ("Jalur perjalanan"; the robot polls GET /api/robot/lanes and drives along them) ----------
+// Edits stay a local draft until "Simpan jalur", so a half-drawn network never reaches the robot.
+
+let laneEdit = null; // { robotId, enabled, nodes, edges, base (updated_at it started from), sel: null | {node} | {edge}, drag, past: [] }
+const editingLanes = (r, map) => laneEdit?.robotId === r.id && canEditSpots(map) && !spotEdit;
+const laneView = (map) => (laneEdit?.robotId === robotDetail?.id ? laneEdit : map.lanes ?? { nodes: [], edges: [], enabled: false });
+const laneDirty = () => {
+  const l = laneEdit && robotDetail?.map?.lanes;
+  return !!l && JSON.stringify([laneEdit.enabled, laneEdit.nodes, laneEdit.edges]) !== JSON.stringify([l.enabled, l.nodes, l.edges]);
+};
+const nextId = (prefix, list) => `${prefix}${Math.max(0, ...list.map((x) => Number(x.id.slice(prefix.length)) || 0)) + 1}`;
+const laneLength = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const meters = (v) => `${v.toLocaleString('id-ID', { maximumFractionDigits: 1 })} m`;
+
+function startLaneEdit() {
+  const l = robotDetail.map.lanes;
+  laneEdit = { robotId: robotDetail.id, enabled: l.enabled, nodes: structuredClone(l.nodes), edges: structuredClone(l.edges), base: l.updated_at, sel: null, drag: null, past: [] };
+  renderMap();
+  $('[data-lane-done]')?.focus();
+}
+
+/** Remembers the network before a change, for Batalkan. */
+function laneChange(fn) {
+  laneEdit.past.push(structuredClone({ enabled: laneEdit.enabled, nodes: laneEdit.nodes, edges: laneEdit.edges }));
+  fn();
+  renderMap();
+}
+function laneUndo() {
+  const prev = laneEdit.past.pop();
+  if (!prev) return;
+  Object.assign(laneEdit, prev, { sel: null });
+  renderMap();
+  $('[data-lane-undo]:not(:disabled)')?.focus();
+}
+function laneDeleteSelected() {
+  const s = laneEdit.sel;
+  if (!s) return;
+  laneChange(() => {
+    if (s.node) {
+      laneEdit.nodes = laneEdit.nodes.filter((n) => n.id !== s.node);
+      laneEdit.edges = laneEdit.edges.filter((e) => e.from !== s.node && e.to !== s.node); // its lanes go with it
+    } else laneEdit.edges = laneEdit.edges.filter((e) => e.id !== s.edge);
+    laneEdit.sel = null;
+  });
+}
+function laneConnect(a, b) {
+  if (a === b || laneEdit.edges.some((e) => (e.from === a && e.to === b) || (e.from === b && e.to === a))) return false;
+  laneEdit.edges.push({ id: nextId('e', laneEdit.edges), from: a, to: b });
+  return true;
+}
+
+async function saveLanes() {
+  const id = robotDetail.id;
+  const { enabled, nodes, edges, base } = laneEdit;
+  try {
+    const lanes = await api(`/api/robots/${id}/lanes`, { method: 'PUT', body: { base_updated_at: base, enabled, nodes, edges } });
+    if (robotDetail?.id !== id || !laneEdit) return;
+    robotDetail.map.lanes = lanes;
+    Object.assign(laneEdit, { base: lanes.updated_at, past: [] });
+    renderMap();
+    $('[data-lane-done]')?.focus();
+    toast(enabled && edges.length ? `Jalur disimpan (${edges.length} ruas). Robot menerapkannya dalam 1 menit.`
+      : 'Jalur disimpan tanpa kewajiban. Robot berjalan bebas lagi dan mengembalikan jalur asli AlphaMap dalam ±1 menit.');
+  } catch (e) {
+    if (robotDetail?.id !== id) return;
+    if (e.status === 409) { // changed elsewhere (another manager): show theirs, the draft is dropped
+      robotDetail.map = await api(`/api/robots/${id}/map`);
+      startLaneEdit();
+    }
+    toast(e.message);
+  }
+}
+
+function laneTools() {
+  const sel = laneEdit.sel;
+  return `<button class="small" data-lane-undo ${laneEdit.past.length ? '' : 'disabled'}>Batalkan</button>
+    <button class="small" data-lane-del ${sel ? '' : 'disabled'}>${sel?.edge ? 'Hapus ruas' : 'Hapus simpang'}</button>
+    <button class="small primary" data-lane-save ${laneDirty() ? '' : 'disabled'}>Simpan jalur</button>
+    <button class="small" data-lane-done>Selesai</button>`;
+}
+
+/** Spots further than 1.5 m from every lane may be out of reach when the robot must keep to the lanes. */
+function farSpots(map, l) {
+  const byId = new Map(l.nodes.map((n) => [n.id, n]));
+  const segs = l.edges.map((e) => [byId.get(e.from), byId.get(e.to)]).filter(([a, b]) => a && b);
+  if (!segs.length) return [];
+  const dist = (p, a, b) => {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+  };
+  return map.spots.map((s) => ({ s, d: Math.min(...segs.map(([a, b]) => dist(s, a, b))) })).filter((x) => x.d > 1.5);
+}
+
+function laneApplied(map) {
+  const a = map.lanes_applied;
+  if (!map.lanes?.updated_at && !a) return '';
+  if (!a) return 'Belum pernah diterapkan ke robot. Robot memeriksa jalur baru setiap 1 menit.';
+  const ok = a.data?.ok === true;
+  // an undo carries no lanes version, so it never marks the latest lanes as applied
+  if (a.data?.restored === true) {
+    return `Jalur asli AlphaMap dikembalikan: ${esc(fmt(a.at))} <span class="${ok ? 'lane-ok' : 'lane-fail'}">${ok ? '✓ berhasil' : '✗ gagal'}</span>`
+      + `${!ok && a.message ? ` (${esc(a.message)})` : ''}${map.lanes?.enabled && map.lanes.edges.length ? '. Jalur yang tersimpan sekarang belum diterapkan.' : ''}`;
+  }
+  const old = map.lanes?.updated_at && a.data?.updated_at && a.data.updated_at !== map.lanes.updated_at;
+  return `Terakhir diterapkan ke robot: ${esc(fmt(a.at))} <span class="${ok ? 'lane-ok' : 'lane-fail'}">${ok ? '✓ berhasil' : '✗ gagal'}</span>`
+    + `${!ok && a.message ? ` (${esc(a.message)})` : ''}${old ? '. Itu versi sebelumnya; versi terbaru belum diterapkan.' : ''}`;
+}
+
+function lanePanel(map, led) {
+  const l = laneView(map);
+  if (!led && !l.edges.length && !map.lanes_applied) return ''; // nothing drawn yet: only the "Ubah jalur" button
+  const byId = new Map(l.nodes.map((n) => [n.id, n]));
+  const total = l.edges.reduce((sum, e) => sum + laneLength(byId.get(e.from), byId.get(e.to)), 0);
+  const far = farSpots(map, l);
+  const sel = led && laneEdit.sel;
+  const selEdge = sel?.edge && l.edges.find((e) => e.id === sel.edge);
+  return `<section class="lane-panel" aria-labelledby="laneTitle"><h4 id="laneTitle">Jalur perjalanan</h4>
+    ${led ? `<label class="check"><input type="checkbox" data-lane-enabled ${l.enabled ? 'checked' : ''}> Robot wajib lewat jalur</label>
+      ${l.enabled ? '' : '<p class="muted">Belum dicentang: robot tetap berjalan bebas, jalurnya hanya disimpan. Centang lalu simpan kalau jalurnya sudah siap.</p>'}
+      <p class="muted">Mematikan sakelar atau menghapus semua lorong, lalu menyimpan, membuat robot mengembalikan jalur asli AlphaMap (undo) dalam ±1 menit.</p>
+      ${map.lanes?.enabled && map.lanes.edges.length ? '<p><button type="button" class="small" data-lane-restore>Kembalikan jalur asli robot</button></p>' : ''}`
+      : `<p>${l.enabled ? 'Robot wajib lewat jalur ini saat mengantar, berpatroli, dan kembali ke titik tunggu.' : 'Tersimpan, tapi tidak wajib: robot berjalan bebas.'}</p>`}
+    <p class="muted">${num(l.nodes.length)} simpang, ${num(l.edges.length)} ruas, total ${meters(total)}.${led ? (laneDirty() ? ' <b>Belum disimpan.</b>' : ' Tersimpan.') : ''}</p>
+    ${sel ? `<p class="lane-sel" role="status">${sel.node ? `Simpang ${esc(sel.node)} dipilih. Klik tempat kosong untuk menarik lorong dari sini, atau klik simpang lain untuk menyambungnya.`
+      : selEdge ? `Ruas ${esc(selEdge.from)}–${esc(selEdge.to)} dipilih (${meters(laneLength(byId.get(selEdge.from), byId.get(selEdge.to)))}).` : ''}</p>` : ''}
+    ${far.length ? `<div class="lane-warn" role="note"><b>Mungkin tidak terjangkau lewat jalur</b> (lebih dari 1,5 m dari lorong terdekat):
+      <ul>${far.map(({ s, d }) => `<li>${esc(s.name)}: ${meters(d)}</li>`).join('')}</ul></div>` : ''}
+    <p id="laneApplied" class="muted">${laneApplied(map)}</p></section>`;
+}
+
+/** Lines for the board's own tracks (grey, read-only) and the lanes; while editing, also the grab-able nodes. */
+function laneMarks(r, map, u) {
+  const P = (p) => MapMath.mapToPixel(map, p.x, p.y);
+  const line = (a, b, cls, w, extra = '') => `<line class="${cls}" x1="${a.px.toFixed(1)}" y1="${a.py.toFixed(1)}" x2="${b.px.toFixed(1)}" y2="${b.py.toFixed(1)}" stroke-width="${w}"${extra}/>`;
+  let under = (map.board_tracks ?? []).map((t) => line(P(t.start), P(t.end), 'board-track', u / 4, ` stroke-dasharray="${u / 1.5} ${u / 2}"`)).join('');
+  const led = editingLanes(r, map);
+  const l = laneView(map);
+  const d = led && laneEdit.drag;
+  const at = new Map(l.nodes.map((n) => [n.id, d?.node === n.id && d.p ? d.p : P(n)]));
+  under += l.edges.map((e) => {
+    const a = at.get(e.from);
+    const b = at.get(e.to);
+    if (!a || !b) return '';
+    const sel = led && laneEdit.sel?.edge === e.id;
+    const lane = line(a, b, `lane${sel ? ' selected' : ''}${l.enabled ? '' : ' off'}`, u / (sel ? 1.6 : 2.6));
+    return led ? `<g data-edge="${esc(e.id)}">${line(a, b, 'hit-line', u * 2.4)}${lane}</g>` : lane;
+  }).join('');
+  if (!led) return { under, over: '' };
+  const over = l.nodes.map((n) => {
+    const p = at.get(n.id);
+    const sel = laneEdit.sel?.node === n.id;
+    return `<g class="lane-node${sel ? ' selected' : ''}" data-node="${esc(n.id)}"><circle class="hit" cx="${p.px}" cy="${p.py}" r="${u * 2}"/>
+      <circle cx="${p.px}" cy="${p.py}" r="${u * (sel ? 0.95 : 0.7)}" stroke-width="${u / 4}"><title>Simpang ${esc(n.id)}</title></circle></g>`;
+  }).join('');
+  return { under, over };
+}
+
+// on the map while drawing lanes: click empty = new node (joined to the selected one), click node = select or join, drag node = move it
+$('#drawerBody').addEventListener('pointerdown', (e) => {
+  const svg = e.target.closest?.('#mapMarks.editable');
+  if (!svg || e.button > 0 || !laneEdit) return;
+  laneEdit.drag = { node: e.target.closest('[data-node]')?.dataset.node, edge: e.target.closest('[data-edge]')?.dataset.edge, x0: e.clientX, y0: e.clientY, moved: false, p: null };
+  svg.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+$('#drawerBody').addEventListener('pointermove', (e) => {
+  const d = laneEdit?.drag;
+  if (!d || (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 5)) return;
+  d.moved = true;
+  if (!d.node) return;
+  d.p = imagePoint(e);
+  redrawMarks();
+});
+$('#drawerBody').addEventListener('pointerup', (e) => {
+  const d = laneEdit?.drag;
+  if (!d) return;
+  laneEdit.drag = null;
+  const p = imagePoint(e);
+  const sel = laneEdit.sel;
+  if (d.node && d.moved) {
+    if (!MapMath.inside(robotDetail.map, p)) { renderMap(); return toast('Simpang harus berada di dalam peta.'); }
+    return laneChange(() => { Object.assign(laneEdit.nodes.find((n) => n.id === d.node), worldAt(p)); laneEdit.sel = { node: d.node }; });
+  }
+  if (d.moved) return redrawMarks();
+  if (d.node) { // join the selected node to this one (drawing on from here), or just select it
+    if (sel?.node && sel.node !== d.node && !laneEdit.edges.some((x) => [x.from, x.to].includes(sel.node) && [x.from, x.to].includes(d.node))) {
+      return laneChange(() => { laneConnect(sel.node, d.node); laneEdit.sel = { node: d.node }; });
+    }
+    laneEdit.sel = sel?.node === d.node ? null : { node: d.node };
+    return renderMap();
+  }
+  if (d.edge) { laneEdit.sel = { edge: d.edge }; return renderMap(); }
+  if (!MapMath.inside(robotDetail.map, p)) return toast('Simpang harus berada di dalam peta.');
+  laneChange(() => {
+    const n = { id: nextId('n', laneEdit.nodes), ...worldAt(p) };
+    laneEdit.nodes.push(n);
+    if (sel?.node) laneConnect(sel.node, n.id);
+    laneEdit.sel = { node: n.id };
+  });
+});
+$('#drawerBody').addEventListener('pointercancel', () => { if (laneEdit?.drag) { laneEdit.drag = null; redrawMarks(); } });
+$('#drawerBody').addEventListener('change', (e) => {
+  if (laneEdit && e.target.matches('[data-lane-enabled]')) { laneChange(() => { laneEdit.enabled = e.target.checked; }); $('[data-lane-enabled]')?.focus(); }
+});
+document.addEventListener('keydown', (e) => { // Delete removes the selected node or lane
+  if (laneEdit?.sel && ['Delete', 'Backspace'].includes(e.key) && !e.target.matches('input, textarea, select')) { e.preventDefault(); laneDeleteSelected(); }
+});
 
 // ---------- live robot position (robot WebSocket /api/robot/live → SSE 'pose') ----------
 // The robot marker is its own element on its own layer, so a new position only moves it:
@@ -1414,7 +1653,7 @@ function renderEventDrawer(e) {
   if (e.type === 'trip' && d.spot) actions.push(`<button data-hist="${esc(`type=trip&${new URLSearchParams({ spot: d.spot })}`)}">Pengantaran lain ke tujuan ini</button>`);
   actions.push(`<button data-hist="robot_id=${e.robot_id}">Riwayat robot ini</button>`);
 
-  openDrawer({ kind: 'event', id: e.id }, typeLabel(e.type), e.level === 'info' ? '' : `<span class="level-tag ${e.level}">${LEVELS[e.level]}</span>`, `
+  openDrawer({ kind: 'event', id: e.id }, typeLabel(e), e.level === 'info' ? '' : `<span class="level-tag ${e.level}">${LEVELS[e.level]}</span>`, `
     <dl class="facts">${rows.map(([k, v, cls]) => `<div class="${cls || ''}"><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
     <div class="drawer-actions">${actions.join('')}</div>
     <details class="raw"><summary>Data mentah dari robot</summary><pre>${esc(JSON.stringify({ type: e.type, level: e.level, message: e.message, at: e.at, data: d }, null, 2))}</pre></details>`);

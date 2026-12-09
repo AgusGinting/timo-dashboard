@@ -45,6 +45,35 @@ const rowEvent = (r) => ({ ...r, data: JSON.parse(r.data) });
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const spotOut = (s, name) => ({ name, x: s.x, y: s.y, rotation: finite(s.rotation) ? s.rotation : 0, home: s.home === true,
   note: typeof s.note === 'string' ? s.note.trim().slice(0, 500) : '' });
+const LANE_ID = /^[A-Za-z0-9_-]{1,20}$/;
+/** Validates a lane network from the editor: nodes inside the map, edges between existing nodes, no loops or duplicates. */
+function checkLanes(map, b) {
+  if (typeof b.enabled !== 'boolean') fail(400, 'enabled harus true atau false');
+  if (!Array.isArray(b.nodes) || b.nodes.length > 500) fail(400, 'nodes harus daftar (paling banyak 500)');
+  if (!Array.isArray(b.edges) || b.edges.length > 1000) fail(400, 'edges harus daftar (paling banyak 1000)');
+  const ids = new Set();
+  const nodes = b.nodes.map((n) => {
+    if (!LANE_ID.test(n?.id ?? '') || ids.has(n.id)) fail(400, 'Setiap node butuh id unik (huruf, angka, _ atau -)');
+    ids.add(n.id);
+    if (!finite(n.x) || !finite(n.y)) fail(400, `Posisi node ${n.id} tidak valid`);
+    if (!MapMath.inside(map, MapMath.mapToPixel(map, n.x, n.y))) fail(400, `Node ${n.id} ada di luar peta`);
+    return { id: n.id, x: n.x, y: n.y };
+  });
+  const edgeIds = new Set();
+  const pairs = new Set();
+  const edges = b.edges.map((e) => {
+    if (!LANE_ID.test(e?.id ?? '') || edgeIds.has(e.id)) fail(400, 'Setiap ruas butuh id unik (huruf, angka, _ atau -)');
+    edgeIds.add(e.id);
+    if (!ids.has(e.from) || !ids.has(e.to)) fail(400, `Ruas ${e.id} menunjuk node yang tidak ada`);
+    if (e.from === e.to) fail(400, `Ruas ${e.id} tersambung ke dirinya sendiri`);
+    const pair = [e.from, e.to].sort().join(' ');
+    if (pairs.has(pair)) fail(400, `Ruas ${e.id} dobel: ${e.from} dan ${e.to} sudah tersambung`); // both directions are one lane
+    pairs.add(pair);
+    return { id: e.id, from: e.from, to: e.to };
+  });
+  return { nodes, edges };
+}
+
 /** The editable fields of a known person; name is required. */
 function personFields(b) {
   const text = (v, max, label) => {
@@ -207,6 +236,14 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       if (!s || typeof s.name !== 'string' || !s.name.trim() || !finite(s.x) || !finite(s.y)) fail(400, 'Setiap spot butuh name, x, dan y');
       return spotOut(s, s.name.trim().slice(0, 100));
     });
+    // tracks already on the navigation board (v0.12.0), kept as a read-only backup; null = the robot could not read them.
+    // A malformed track is dropped rather than refusing the whole map.
+    const pt = (p) => p && finite(p.x) && finite(p.y) && { x: p.x, y: p.y };
+    const boardTracks = !Array.isArray(b.board_tracks) ? null : b.board_tracks.slice(0, 2000).flatMap((t) => {
+      const start = pt(t?.start);
+      const end = pt(t?.end);
+      return start && end ? [{ id: t.id ?? null, type: t.type ?? null, start, end }] : [];
+    });
     const stamp = b.spots_updated_at == null ? null : Date.parse(b.spots_updated_at);
     if (Number.isNaN(stamp)) fail(400, 'spots_updated_at tidak valid');
     // the robot's spots replace ours only if they changed after our last edit; an older app (no stamp) always replaces
@@ -214,13 +251,13 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     const robotWins = !cur || stamp === null || !cur.spots_updated_at || stamp > Date.parse(cur.spots_updated_at);
     const received = now();
     const t = Date.parse(b.at);
-    db.prepare(`INSERT INTO robot_maps (robot_id, map_name, image, width, height, resolution, origin, spots, spots_updated_at, at, received_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (robot_id) DO UPDATE SET map_name = excluded.map_name, image = excluded.image,
+    db.prepare(`INSERT INTO robot_maps (robot_id, map_name, image, width, height, resolution, origin, spots, spots_updated_at, board_tracks, at, received_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (robot_id) DO UPDATE SET map_name = excluded.map_name, image = excluded.image,
       width = excluded.width, height = excluded.height, resolution = excluded.resolution, origin = excluded.origin, spots = excluded.spots,
-      spots_updated_at = excluded.spots_updated_at, at = excluded.at, received_at = excluded.received_at`)
+      spots_updated_at = excluded.spots_updated_at, board_tracks = excluded.board_tracks, at = excluded.at, received_at = excluded.received_at`)
       .run(robot.id, typeof b.map_name === 'string' ? b.map_name.slice(0, 100) : null, png, width, height, resolution, origin && JSON.stringify(origin),
         robotWins ? JSON.stringify(spots) : cur.spots, robotWins ? (stamp === null ? null : new Date(stamp).toISOString()) : cur.spots_updated_at,
-        Number.isNaN(t) ? received : new Date(t).toISOString(), received);
+        boardTracks && JSON.stringify(boardTracks), Number.isNaN(t) ? received : new Date(t).toISOString(), received);
     db.prepare('UPDATE robots SET last_seen = ? WHERE id = ?').run(received, robot.id);
     broadcast(robot.mall_id, { kind: 'map', robot_id: robot.id });
     send(res, 200, { ok: true });
@@ -272,6 +309,21 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     const robot = robotFromToken(req);
     const row = db.prepare('SELECT map_name, spots, spots_updated_at FROM robot_maps WHERE robot_id = ?').get(robot.id) ?? fail(404, 'Robot belum mengirim peta');
     send(res, 200, { map_name: row.map_name, updated_at: row.spots_updated_at, spots: readSpots(row.spots) });
+  }
+
+  /** The lane network of one robot, in the contract's shape; nothing drawn yet = updated_at null and empty lists. */
+  function lanesOf(robotId) {
+    const l = db.prepare('SELECT * FROM robot_lanes WHERE robot_id = ?').get(robotId);
+    if (!l) {
+      const map = db.prepare('SELECT map_name FROM robot_maps WHERE robot_id = ?').get(robotId);
+      return { map_name: map?.map_name ?? null, updated_at: null, enabled: false, nodes: [], edges: [] };
+    }
+    return { map_name: l.map_name, updated_at: l.updated_at, enabled: l.enabled === 1, nodes: JSON.parse(l.nodes), edges: JSON.parse(l.edges) };
+  }
+
+  /** GET /api/robot/lanes: the robot polls this every 60 s (and on "Terapkan jalur") and writes the lanes to its navigation board. */
+  function robotLanes(req, res) {
+    send(res, 200, lanesOf(robotFromToken(req).id));
   }
 
   // ---------- users and sessions ----------
@@ -527,10 +579,31 @@ export function createApp(db, { retentionDays = 365 } = {}) {
         res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff' });
         return res.end(row.image);
       }
-      const row = db.prepare('SELECT map_name, width, height, resolution, origin, spots, spots_updated_at, at, received_at FROM robot_maps WHERE robot_id = ?')
+      const row = db.prepare('SELECT map_name, width, height, resolution, origin, spots, spots_updated_at, board_tracks, at, received_at FROM robot_maps WHERE robot_id = ?')
         .get(robot.id) ?? fail(404, 'Robot belum mengirim peta');
       const pose = poses.get(robot.id);
-      return send(res, 200, { ...row, origin: row.origin ? JSON.parse(row.origin) : null, spots: readSpots(row.spots), pose: pose ? poseOut(pose) : null });
+      const applied = db.prepare("SELECT at, level, message, data FROM events WHERE robot_id = ? AND type = 'lanes_applied' ORDER BY id DESC LIMIT 1").get(robot.id);
+      return send(res, 200, { ...row, origin: row.origin ? JSON.parse(row.origin) : null, spots: readSpots(row.spots), pose: pose ? poseOut(pose) : null,
+        board_tracks: row.board_tracks ? JSON.parse(row.board_tracks) : null, lanes: lanesOf(robot.id),
+        lanes_applied: applied ? { ...applied, data: JSON.parse(applied.data) } : null });
+    }
+    // the manager's lane editor sends the whole network; the robot picks it up from GET /api/robot/lanes
+    if ((m = /^\/api\/robots\/(\d+)\/lanes$/.exec(path)) && M === 'PUT') {
+      requireManager(user);
+      const robot = db.prepare('SELECT id, mall_id FROM robots WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Robot tidak ditemukan');
+      checkMall(user, robot.mall_id);
+      const row = db.prepare('SELECT map_name, width, height, resolution, origin FROM robot_maps WHERE robot_id = ?').get(robot.id) ?? fail(404, 'Robot belum mengirim peta');
+      if (row.resolution == null || !row.origin) fail(409, 'Peta ini belum punya skala dari robot, jadi jalurnya belum bisa digambar');
+      const b = await readJson(req, 512 * 1024);
+      if ((b.base_updated_at ?? null) !== lanesOf(robot.id).updated_at) fail(409, 'Jalur di peta ini baru saja diubah di tempat lain. Peta sudah dimuat ulang, silakan ulangi.');
+      const { nodes, edges } = checkLanes({ ...row, origin: JSON.parse(row.origin) }, b);
+      const at = now();
+      db.prepare(`INSERT INTO robot_lanes (robot_id, map_name, enabled, nodes, edges, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (robot_id) DO UPDATE SET map_name = excluded.map_name, enabled = excluded.enabled, nodes = excluded.nodes,
+        edges = excluded.edges, updated_at = excluded.updated_at`)
+        .run(robot.id, row.map_name, b.enabled ? 1 : 0, JSON.stringify(nodes), JSON.stringify(edges), at);
+      broadcast(robot.mall_id, { kind: 'map', robot_id: robot.id });
+      return send(res, 200, lanesOf(robot.id));
     }
     // the manager's spot editor sends the whole list; the robot picks it up from GET /api/robot/spots
     if ((m = /^\/api\/robots\/(\d+)\/spots$/.exec(path)) && M === 'PUT') {
@@ -653,6 +726,7 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       if (path === '/api/robot/map' && req.method === 'POST') return await ingestMap(req, res);
       if (path === '/api/robot/spots' && req.method === 'GET') return robotSpots(req, res);
       if (path === '/api/robot/people' && req.method === 'GET') return robotPeople(req, res);
+      if (path === '/api/robot/lanes' && req.method === 'GET') return robotLanes(req, res);
       const face = /^\/api\/robot\/people\/([^/]+)\/face$/.exec(path);
       if (face && req.method === 'POST') return await enrollFace(req, res, decodeURIComponent(face[1]));
       if (path === '/healthz') return send(res, 200, { ok: true });

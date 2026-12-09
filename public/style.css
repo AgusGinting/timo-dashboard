@@ -902,3 +902,25 @@ kbd { font: inherit; font-size: .85em; font-weight: 600; border: 1px solid var(-
   :is([data-style="grid"], [data-style="cetak"]) nav:has(> [data-tab="people"]:not([hidden])) button { font-size: min(.72rem, 2.9vw); }
   [data-style="brutal"] nav:has(> [data-tab="people"]:not([hidden])) button { font-size: min(.66rem, 2.7vw); }
 }
+/* lane network ("Jalur perjalanan"): green lanes, grey dashed board tracks; colours stay apart from the blue pins/route and the orange robot */
+.map-view .lane { stroke: #0f8a5f; stroke-linecap: round; }
+.map-view .lane.off { stroke-dasharray: 1 0; opacity: .5; }
+.map-view .lane.selected { stroke: #0a5c3f; }
+.map-view .board-track { stroke: #7d838c; stroke-linecap: round; opacity: .85; }
+.map-view .hit-line { stroke: transparent; stroke-linecap: round; }
+.map-view [data-edge] { cursor: pointer; }
+.map-view .lane-node { cursor: grab; }
+.map-view .lane-node circle:not(.hit) { fill: #fff; stroke: #0f8a5f; }
+.map-view .lane-node.selected circle:not(.hit) { fill: #0f8a5f; stroke: #fff; }
+.lane-panel { margin: 1rem 0 0; padding: .8rem 1rem; border: 1px solid var(--rule); border-radius: 8px; }
+.lane-panel h4 { margin: 0 0 .4rem; font-size: .95rem; }
+.lane-panel p { margin: .3rem 0; font-size: .88rem; }
+.lane-panel .check { display: flex; align-items: center; gap: .5rem; font-weight: 600; }
+.lane-panel .check input { min-height: 0; }
+.lane-sel { color: var(--ink); }
+.lane-warn { margin: .5rem 0; padding: .5rem .7rem; border-left: 4px solid #d08a00; background: color-mix(in srgb, #d08a00 12%, transparent); font-size: .88rem; }
+.lane-warn ul { margin: .3rem 0 0; padding-left: 1.1rem; }
+.lane-ok { color: #0f8a5f; font-weight: 600; }
+.lane-fail { color: #c8102e; font-weight: 600; }
+:root[data-mode="dark"] .lane-ok { color: #4cd39b; } :root[data-mode="dark"] .lane-fail { color: #ff7a85; }
+@media (prefers-color-scheme: dark) { :root:not([data-mode="light"]) .lane-ok { color: #4cd39b; } :root:not([data-mode="light"]) .lane-fail { color: #ff7a85; } }

@@ -104,6 +104,18 @@ Daftar lengkap jenis event ada di `STATUS.md` milik aplikasi robot (bagian "Kont
 
 **Urutan patroli** (aplikasi v0.7.0): urutan daftar titik adalah rute patroli robot (titik 1, 2, 3, lalu kembali ke 1). Pengelola bisa mengubahnya dengan tombol Naik/Turun atau menyeret pegangan ⠿, lalu robot memakainya dalam 1 menit. Peta menampilkan nomor titik dan garis rutenya. Event `patrol` tampil sebagai "Patroli". Yang berlevel `warning` (patroli berhenti sendiri) masuk Peringatan. Kartu robot memberi tanda "Patroli" selama `task` diawali "Patroli".
 
+**Jalur perjalanan** (aplikasi v0.12.0): pengelola dan admin menggambar jaringan lorong per robot di panel robot → Peta → **Ubah jalur**:
+- klik tempat kosong untuk menambah simpang (tersambung ke simpang yang terpilih), klik dua simpang untuk menyambungnya, klik ruas untuk memilihnya;
+- simpang bisa digeser; `Delete` atau tombol Hapus menghapus simpang atau ruas yang terpilih; ada Batalkan; `Esc` melepas pilihan;
+- perubahan baru dikirim ke robot setelah **Simpan jalur**.
+
+Robot mengambilnya lewat `GET /api/robot/lanes` (token robot): `{map_name, updated_at, enabled, nodes:[{id,x,y}], edges:[{id,from,to}]}`, atau `updated_at: null` dan daftar kosong kalau belum ada. `enabled` adalah sakelar "Robot wajib lewat jalur"; bawaannya mati. Penyimpanan memakai `PUT /api/robots/{id}/lanes` dengan `base_updated_at`, jadi balasannya 409 kalau jalurnya baru diubah di tempat lain. Isinya ditolak (400) kalau:
+- ada ruas ke simpang yang tidak ada, ruas ke dirinya sendiri, atau ruas dobel;
+- ada simpang di luar peta;
+- lebih dari 500 simpang atau 1000 ruas.
+
+Unggahan peta boleh membawa `board_tracks` (jalur bawaan papan navigasi); dashboard menyimpannya dan menampilkannya abu-abu putus-putus. Event `lanes_applied` tampil sebagai "Terakhir diterapkan ke robot" di panel jalur dan masuk Riwayat. Titik lokasi yang lebih dari 1,5 m dari lorong terdekat diberi peringatan.
+
 **Orang dikenal** (aplikasi v0.11.0): satu daftar untuk semua robot, dikelola pengelola dan admin di halaman **Orang dikenal**. Orang baru hanya bisa disimpan kalau kotak persetujuan dicentang. Dashboard mencatat waktu persetujuan dan nama yang mencentangnya. Robot mengambil daftar lewat `GET /api/robot/people` (token robot) setiap 60 detik dan mengganti seluruh daftarnya: `{updated_at, people: [{id, name, title, role, note, greeting, face}]}`. `face` berisi `{model, vector, enrolled_at, robot_name}` atau `null`. Robot mendaftarkan wajah lewat `POST /api/robot/people/{id}/face` dengan isi `{model, vector, samples, at}` (maksimal 64 KB). Wajah lama diganti, dan `robot_name` diambil dari robot pengirim. Balasan: `200`, `401` token salah, `404` orangnya sudah dihapus, `400` jika `vector` bukan 64–1024 angka atau `model` kosong. Yang disimpan hanya sidik wajah berupa angka, tidak ada foto, dan angka itu tidak pernah dikirim ke browser. Event `person_seen` (`data.person_id`) memperbarui "terakhir terlihat". Menghapus orang atau data wajahnya memajukan `updated_at`, jadi robot ikut melupakannya dalam 1 menit. **Unduh CSV** di halaman itu (`GET /api/people.csv`, pengelola dan admin) berisi nama, panggilan, peran, keterangan, sapaan, status wajah, persetujuan, dan terakhir terlihat, **tanpa sidik wajah**. Cadangan lengkap yang memuat sidik wajah hanya lewat backup database (`deploy/mac/backup.sh`).
 
 ## Memakai dashboard
