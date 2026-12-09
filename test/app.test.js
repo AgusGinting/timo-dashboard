@@ -439,7 +439,7 @@ test('known people: robot list, consent, face enrol/forget, person_seen, auth, n
   assert.match(id, /^p_/);
   let list = await (await robotGet()).json();
   assert.ok(list.updated_at);
-  assert.deepEqual(list.people, [{ id, ...budi, face: null }]);
+  assert.deepEqual(list.people, [{ id, ...budi, visibility: 'name', face: null }]); // default izin
 
   assert.equal((await face(id, { model: 'sface-2021dec', vector, samples: 5, at: '2026-12-09T09:58:00Z' }, { Authorization: 'Bearer salah' })).status, 401);
   assert.equal((await face('p_tidakada', { model: 'sface-2021dec', vector, samples: 5 })).status, 404);
@@ -510,7 +510,7 @@ test('known-people CSV: report fields only, never the face fingerprint; managers
   assert.match(r.headers.get('content-disposition'), /timo-orang-dikenal-/);
   const text = await r.text();
   assert.ok(text.startsWith('Nama;Panggilan;Peran'));
-  assert.ok(text.includes('Dewi Lestari;Bu;tamu VIP;;;Terdaftar;2026-12-09 10:00:00;Timo A;')); // admin: WIB
+  assert.ok(text.includes('Dewi Lestari;Bu;tamu VIP;;;Nama dan peran saja;Terdaftar;2026-12-09 10:00:00;Timo A;')); // admin: WIB
   assert.ok(!/vector|sface|0\.123456|0\.124456/.test(text)); // no fingerprint numbers, no model
   assert.equal((await fetch(`${base}/api/people.csv`, { headers: staff })).status, 403);
   assert.equal((await fetch(`${base}/api/people.csv`)).status, 401);
@@ -579,4 +579,28 @@ test('lanes_applied with data.restored (undo to the board\'s own AlphaMap tracks
   assert.equal(m.lanes_applied.level, 'info');
   const [hist] = await get('/api/events?type=lanes_applied', admin);
   assert.equal(hist.data.restored, true); // Riwayat labels it "Jalur asli AlphaMap dikembalikan"
+});
+
+test('known people: visibility (what the robot may tell others) defaults to name, is validated, reaches the robot, and bumps updated_at', async () => {
+  const admin = await loginAs('admin@x.id');
+  const call = (method, path, body) => fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...admin }, body: JSON.stringify(body) });
+  const robotList = async () => (await fetch(`${base}/api/robot/people`, { headers: robotAuth })).json();
+  const rina = { name: 'Rina', title: 'Kak', role: 'staf', note: 'Sedang hamil, jangan diminta mengangkat barang', greeting: '', consent: true };
+
+  assert.equal((await call('POST', '/api/people', { ...rina, visibility: 'semua' })).status, 400);
+  const { id } = await (await call('POST', '/api/people', rina)).json(); // not sent: default
+  const find = async () => (await robotList()).people.find((p) => p.id === id);
+  assert.equal((await find()).visibility, 'name');
+
+  const before = (await robotList()).updated_at;
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal((await call('PUT', `/api/people/${id}`, { ...rina, visibility: 'hidden' })).status, 200);
+  assert.equal((await find()).visibility, 'hidden');
+  assert.ok((await robotList()).updated_at > before); // the robot picks the change up
+  assert.equal((await call('PUT', `/api/people/${id}`, { ...rina, visibility: 'Public' })).status, 400);
+  assert.equal((await call('PUT', `/api/people/${id}`, { ...rina, note: 'Ruang kerja lantai 3' })).status, 200); // an older page without the field
+  assert.equal((await find()).visibility, 'hidden'); // keeps what was stored
+  assert.equal((await call('PUT', `/api/people/${id}`, { ...rina, visibility: 'public' })).status, 200);
+  assert.equal((await find()).visibility, 'public');
+  assert.ok((await (await fetch(`${base}/api/people.csv`, { headers: admin })).text()).includes('Rina;Kak;staf;Sedang hamil, jangan diminta mengangkat barang;;Nama, peran, dan keterangan;'));
 });

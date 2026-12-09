@@ -82,9 +82,13 @@ function personFields(b) {
   };
   const name = text(b.name, 100, 'Nama');
   if (!name) fail(400, 'Nama wajib diisi');
+  // missing = not sent (an older page): a new person gets the default "name", an edit keeps what was stored
+  if (b.visibility != null && !VISIBILITY.includes(b.visibility)) fail(400, 'Izin harus public, name, atau hidden');
   return { name, title: text(b.title, 20, 'Panggilan'), role: text(b.role, 60, 'Peran'), note: text(b.note, 500, 'Keterangan untuk AI'),
-    greeting: text(b.greeting, 200, 'Sapaan khusus') };
+    greeting: text(b.greeting, 200, 'Sapaan khusus'), visibility: b.visibility ?? null };
 }
+const VISIBILITY = ['public', 'name', 'hidden'];
+const VISIBILITY_LABEL = { public: 'Nama, peran, dan keterangan', name: 'Nama dan peran saja', hidden: 'Jangan disebut' };
 const readSpots =(json) => JSON.parse(json).map((s) => ({ note: '', ...s })); // spots stored before v0.6.0 have no note
 const shiftDay = (day, n) => new Date(Date.parse(day) + n * 86400_000).toISOString().slice(0, 10);
 
@@ -196,7 +200,7 @@ export function createApp(db, { retentionDays = 365 } = {}) {
   /** GET /api/robot/people: the whole list, face vectors included (robots only). */
   function robotPeople(req, res) {
     robotFromToken(req);
-    const people = db.prepare('SELECT id, name, title, role, note, greeting, face FROM people ORDER BY name COLLATE NOCASE').all().map((p) => {
+    const people = db.prepare('SELECT id, name, title, role, note, greeting, visibility, face FROM people ORDER BY name COLLATE NOCASE').all().map((p) => {
       const f = p.face && JSON.parse(p.face);
       return { ...p, face: f ? { model: f.model, vector: f.vector, enrolled_at: f.enrolled_at, robot_name: f.robot_name } : null };
     });
@@ -430,10 +434,10 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     const local = (iso) => (iso ? new Date(Date.parse(iso) + offset * 60_000).toISOString().slice(0, 19).replace('T', ' ') : '');
     const rows = db.prepare('SELECT * FROM people ORDER BY name COLLATE NOCASE').all().map((p) => {
       const f = p.face && JSON.parse(p.face);
-      return [p.name, p.title, p.role, p.note, p.greeting, f ? 'Terdaftar' : 'Belum didaftarkan', local(f?.enrolled_at), f?.robot_name,
+      return [p.name, p.title, p.role, p.note, p.greeting, VISIBILITY_LABEL[p.visibility], f ? 'Terdaftar' : 'Belum didaftarkan', local(f?.enrolled_at), f?.robot_name,
         local(p.consent_at), p.consent_by, local(p.last_seen), p.last_seen_robot];
     });
-    sendCsv(res, 'orang-dikenal', ['Nama', 'Panggilan', 'Peran', 'Keterangan untuk AI', 'Sapaan khusus', 'Wajah', `Wajah didaftarkan (${zone})`,
+    sendCsv(res, 'orang-dikenal', ['Nama', 'Panggilan', 'Peran', 'Keterangan untuk AI', 'Sapaan khusus', 'Boleh diceritakan ke orang lain', 'Wajah', `Wajah didaftarkan (${zone})`,
       'Didaftarkan lewat robot', `Persetujuan dicatat (${zone})`, 'Persetujuan dicentang oleh', `Terakhir terlihat (${zone})`, 'Terakhir terlihat oleh robot'], rows);
   }
 
@@ -649,8 +653,8 @@ export function createApp(db, { retentionDays = 365 } = {}) {
         const p = personFields(b);
         if (b.consent !== true) fail(400, 'Centang dulu bahwa orang ini sudah setuju wajahnya dikenali');
         const id = `p_${newToken().slice(0, 12)}`;
-        db.prepare(`INSERT INTO people (id, name, title, role, note, greeting, consent_at, consent_by, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, p.name, p.title, p.role, p.note, p.greeting, now(), user.name, now());
+        db.prepare(`INSERT INTO people (id, name, title, role, note, greeting, visibility, consent_at, consent_by, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, p.name, p.title, p.role, p.note, p.greeting, p.visibility ?? 'name', now(), user.name, now());
         peopleChanged();
         return send(res, 200, { id });
       }
@@ -659,7 +663,8 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       if (pm && !pm[2] && M === 'PUT') {
         person(id);
         const p = personFields(await readJson(req));
-        db.prepare('UPDATE people SET name = ?, title = ?, role = ?, note = ?, greeting = ? WHERE id = ?').run(p.name, p.title, p.role, p.note, p.greeting, id);
+        db.prepare('UPDATE people SET name = ?, title = ?, role = ?, note = ?, greeting = ?, visibility = COALESCE(?, visibility) WHERE id = ?')
+          .run(p.name, p.title, p.role, p.note, p.greeting, p.visibility, id);
       } else if (pm && !pm[2] && M === 'DELETE') {
         person(id);
         db.prepare('DELETE FROM people WHERE id = ?').run(id);

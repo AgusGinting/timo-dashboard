@@ -924,3 +924,10 @@ kbd { font: inherit; font-size: .85em; font-weight: 600; border: 1px solid var(-
 .lane-fail { color: #c8102e; font-weight: 600; }
 :root[data-mode="dark"] .lane-ok { color: #4cd39b; } :root[data-mode="dark"] .lane-fail { color: #ff7a85; }
 @media (prefers-color-scheme: dark) { :root:not([data-mode="light"]) .lane-ok { color: #4cd39b; } :root:not([data-mode="light"]) .lane-fail { color: #ff7a85; } }
+/* known people: what the robot may tell others */
+.person-form fieldset.visibility { border: 1px solid var(--rule); border-radius: 8px; padding: .6rem .9rem .8rem; margin: 0; display: grid; gap: .55rem; }
+.person-form fieldset.visibility legend { padding: 0 .3rem; font-weight: 600; }
+.person-form fieldset.visibility .check span { display: grid; gap: .1rem; }
+.person-form fieldset.visibility small { font-size: .82rem; }
+.vis-tag { display: inline-block; margin-top: .2rem; font-size: .78rem; color: var(--ink-2); }
+.vis-tag.vis-hidden { font-weight: 600; }

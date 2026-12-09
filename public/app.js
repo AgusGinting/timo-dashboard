@@ -1699,6 +1699,13 @@ document.addEventListener('keydown', (e) => {
 
 let people = [];
 let personEdit = null; // id of the person in the form, or null for a new one
+// what the robot may tell OTHER people about this person (robot-ai STATUS.md, visibility); the person themself is always greeted by name
+const VISIBILITY = {
+  name: ['Nama dan peran saja', 'Bawaan. Keterangan hanya dipakai saat robot berbicara dengan orang ini sendiri.'],
+  public: ['Nama, peran, dan keterangan', 'Keterangan bisa didengar siapa pun yang sedang berada di depan robot.'],
+  hidden: ['Jangan sebut ke orang lain', 'Robot tetap mengenali dan menyapa orang ini sendiri, tapi tidak menyebutnya kepada orang lain.'],
+};
+const VISIBILITY_SHORT = { name: 'Nama dan peran', public: 'Nama, peran, keterangan', hidden: 'Tidak disebut' };
 
 async function renderPeople() {
   people = await api('/api/people');
@@ -1719,6 +1726,10 @@ async function renderPeople() {
           <textarea name="note" rows="2" maxlength="500" placeholder="Misalnya: manajer operasional, kantornya di lantai 2">${esc(p?.note)}</textarea></label>
         <label class="wide">Sapaan khusus (boleh kosong)
           <input name="greeting" maxlength="200" placeholder="Kosongkan untuk sapaan biasa dengan nama" value="${esc(p?.greeting)}"></label>
+        <fieldset class="wide visibility"><legend>Yang boleh robot ceritakan ke orang lain</legend>
+          ${Object.entries(VISIBILITY).map(([v, [label, hint]]) => `<label class="check"><input type="radio" name="visibility" value="${v}"
+            ${(p?.visibility ?? 'name') === v ? 'checked' : ''}><span>${label}<small class="muted">${hint}</small></span></label>`).join('')}
+        </fieldset>
         ${p ? `<p class="wide muted">Persetujuan dicatat ${esc(fmt(p.consent_at))} oleh ${esc(p.consent_by)}.</p>`
           : '<label class="check wide"><input type="checkbox" name="consent" required> Orang ini sudah setuju wajahnya dikenali</label>'}
         <div class="wide form-actions"><button class="primary">${p ? 'Simpan perubahan' : 'Tambah orang'}</button>
@@ -1728,7 +1739,7 @@ async function renderPeople() {
     </section>
     <section class="section"><div class="section-head history-bar"><h2>Daftar</h2>
       <button type="button" class="small" data-people-csv>Unduh CSV</button></div>
-      <p class="muted">CSV berisi nama, keterangan, status wajah, persetujuan, dan terakhir terlihat. Sidik wajah tidak pernah ikut diunduh.</p>
+      <p class="muted">CSV berisi nama, keterangan, izin cerita ke orang lain, status wajah, persetujuan, dan terakhir terlihat. Sidik wajah tidak pernah ikut diunduh.</p>
       <div id="peopleList"></div></section>`;
   renderPeopleList();
 }
@@ -1737,7 +1748,7 @@ function renderPeopleList() {
   if (!$('#peopleList')) return;
   $('#peopleList').innerHTML = people.length ? table(['Nama', 'Peran', 'Wajah', 'Terakhir terlihat', ''], people.map((p) => [
     `<b>${esc([p.title, p.name].filter(Boolean).join(' '))}</b>${p.note ? `<br><small class="muted">${esc(p.note)}</small>` : ''}`,
-    esc(p.role || '–'),
+    `${esc(p.role || '–')}<br><small class="vis-tag vis-${esc(p.visibility)}" title="${esc(VISIBILITY[p.visibility]?.[1])}">Ke orang lain: ${VISIBILITY_SHORT[p.visibility] ?? VISIBILITY_SHORT.name}</small>`,
     p.face ? `Terdaftar dari ${esc(p.face.robot_name)}, ${esc(fmt(p.face.enrolled_at))}`
       : '<span class="muted">Belum didaftarkan — daftarkan lewat robot: menu staf → Kenali orang</span>',
     p.last_seen ? `${esc(ago(p.last_seen))}${p.last_seen_robot ? `, ${esc(p.last_seen_robot)}` : ''}` : '<span class="muted">Belum pernah</span>',
@@ -1752,7 +1763,7 @@ document.addEventListener('submit', async (e) => {
   e.preventDefault();
   showError();
   const fd = new FormData(e.target);
-  const body = Object.fromEntries(['name', 'title', 'role', 'note', 'greeting'].map((k) => [k, fd.get(k)]));
+  const body = Object.fromEntries(['name', 'title', 'role', 'note', 'greeting', 'visibility'].map((k) => [k, fd.get(k)]));
   try {
     if (personEdit) await api(`/api/people/${encodeURIComponent(personEdit)}`, { method: 'PUT', body });
     else await api('/api/people', { method: 'POST', body: { ...body, consent: fd.has('consent') } });

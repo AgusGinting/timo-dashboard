@@ -127,6 +127,10 @@ export function openDb(path) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('robot_maps') WHERE name = 'spots_updated_at'").get()) {
     db.exec('ALTER TABLE robot_maps ADD COLUMN spots_updated_at TEXT');
   }
+  // added in v0.13.3: what the robot may tell OTHER people about a person: public | name (default; existing people get it) | hidden
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('people') WHERE name = 'visibility'").get()) {
+    db.exec("ALTER TABLE people ADD COLUMN visibility TEXT NOT NULL DEFAULT 'name'");
+  }
   // added in v0.12.0: virtual tracks already on the navigation board (e.g. from AlphaMap), JSON or null; shown read-only
   if (!db.prepare("SELECT 1 FROM pragma_table_info('robot_maps') WHERE name = 'board_tracks'").get()) {
     db.exec('ALTER TABLE robot_maps ADD COLUMN board_tracks TEXT');
