@@ -103,6 +103,14 @@ CREATE TABLE IF NOT EXISTS people (
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- the lane network a manager draws over a robot's map (robot-ai STATUS.md, "Jalur perjalanan"); the robot polls GET /api/robot/lanes.
 -- Its own table, so a new map upload never touches it.
+-- the dashboard's copy of a robot's settings (robot-ai STATUS.md, "Pengaturan dari dashboard"); the newer side wins, like spots
+CREATE TABLE IF NOT EXISTS robot_settings (
+  robot_id INTEGER PRIMARY KEY REFERENCES robots(id),
+  settings TEXT NOT NULL,     -- JSON, known keys only
+  updated_at TEXT,            -- version of this copy: a dashboard save, or the robot's settings_updated_at it came from (null = never changed)
+  robot_updated_at TEXT,      -- the robot's settings_updated_at in its last heartbeat
+  reported_at TEXT NOT NULL   -- when the robot last reported its settings
+);
 CREATE TABLE IF NOT EXISTS robot_lanes (
   robot_id INTEGER PRIMARY KEY REFERENCES robots(id),
   map_name TEXT,           -- the map the lanes were drawn on; the robot ignores lanes for another map

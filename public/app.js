@@ -408,7 +408,7 @@ function connectStream() {
   es.onopen = () => Promise.all([loadAlerts(), loadTimeline()]).catch(showError); // catch up on anything missed while disconnected
   es.onmessage = (e) => {
     const msg = JSON.parse(e.data);
-    if (msg.kind === 'robot') return scheduleRobots();
+    if (msg.kind === 'robot') { scheduleRobots(); if (settingsView?.id === msg.robot_id) refreshRobotSettings(msg.robot_id).catch(showError); return; }
     if (msg.kind === 'people') { // only the list is redrawn, so a half-filled form keeps its input
       if (tab === 'people' && me.role !== 'staff') api('/api/people').then((p) => { people = p; renderPeopleList(); }).catch(showError);
       return;
@@ -875,16 +875,18 @@ function openDrawer(what, title, sub, html) {
   tip.hidden = true;
   if (!drawer.open) drawer.showModal();
 }
-drawer.addEventListener('close', () => { drawerFor = null; robotDetail = null; spotEdit = null; laneEdit = null; tip.hidden = true; });
+drawer.addEventListener('close', () => { drawerFor = null; robotDetail = null; spotEdit = null; laneEdit = null; settingsView = null; tip.hidden = true; });
+const keepSettings = () => settingsView?.dirty && !confirm('Perubahan pengaturan robot belum disimpan. Buang perubahan itu?');
 // Esc closes the spot form (or drops the lane selection) first, then the big map, then the panel
 drawer.addEventListener('cancel', (e) => {
-  if (spotEdit?.form) { e.preventDefault(); closeSpotForm(); } else if (laneEdit?.sel) { e.preventDefault(); laneEdit.sel = null; renderMap(); }
+  if (keepSettings()) e.preventDefault();
+  else if (spotEdit?.form) { e.preventDefault(); closeSpotForm(); } else if (laneEdit?.sel) { e.preventDefault(); laneEdit.sel = null; renderMap(); }
   else if (laneEdit && laneDirty()) { e.preventDefault(); toast('Jalur belum disimpan. Tekan Simpan jalur, atau Selesai untuk membuang perubahan.'); }
   else if (mapBig()) { e.preventDefault(); setMapBig(false); }
 });
 drawer.addEventListener('click', (e) => { // backdrop or Tutup (which only shrinks the big map back into the panel)
   if (e.target.closest('[data-close]') && mapBig()) setMapBig(false);
-  else if (e.target === drawer || e.target.closest('[data-close]')) drawer.close();
+  else if ((e.target === drawer || e.target.closest('[data-close]')) && !keepSettings()) drawer.close();
 });
 
 // the big map is the same panel grown to fill the screen with only the map in it, so the live marker,
@@ -920,6 +922,7 @@ async function openRobot(id) {
   storePose(id, map?.pose);
   openDrawer({ kind: 'robot', id }, r.name, '', `
     <dl id="robotFacts" class="facts"></dl>
+    ${me.role !== 'staff' ? `<div class="drawer-actions"><button data-robot-settings="${id}">Pengaturan robot</button></div>` : ''}
     <section id="robotMap">${mapSection(r, map)}</section>
     <section><h3>Baterai 24 jam terakhir</h3>${batteryChart(battery)}</section>
     <section><h3>Hari ini</h3>${robotToday(id, todayStats)}</section>
@@ -952,6 +955,130 @@ function updateRobotDrawer() {
   $('#robotActivity').innerHTML = robotDetail.events.length ? robotDetail.events.map((e) => `<li>
     <button class="link" data-event="${e.id}"><time datetime="${esc(e.at)}">${dayLabel(e.at) === 'Hari ini' ? '' : `${dayLabel(e.at)} `}${hm(e.at)}</time> ${esc(typeLabel(e))}</button>
     <span class="muted">${eventSummary(e)}</span></li>`).join('') : '<li class="empty">Belum ada aktivitas.</li>';
+}
+
+// ---------- robot settings (managers and admin; the robot sends them with every heartbeat and polls ours) ----------
+// The form is built from /robotsettings.js, the same keys and ranges the server validates against.
+
+let settingsView = null; // { id, data: GET /api/robots/:id/settings, dirty }
+
+async function openRobotSettings(id) {
+  const r = robots.find((x) => x.id === id);
+  if (!r) return;
+  let data = null;
+  let missing = '';
+  try { data = await api(`/api/robots/${id}/settings`); } catch (e) { if (e.status !== 404) throw e; missing = e.message; }
+  settingsView = { id, data, dirty: false };
+  robotDetail = null; // the robot panel (map, editors) is gone from the drawer now
+  spotEdit = null;
+  laneEdit = null;
+  openDrawer({ kind: 'settings', id }, `Pengaturan ${r.name}`, '', `
+    <div class="drawer-actions settings-back"><button data-settings-back="${id}">← Kembali ke ${esc(r.name)}</button></div>
+    ${data ? '<div id="settingsBody"></div>' : `<p class="empty">${esc(missing)}</p>`}`);
+  if (data) renderSettingsForm();
+}
+
+function settingsStatus(d) {
+  const reported = `Robot terakhir melaporkan pengaturannya ${esc(ago(d.reported_at))}.`;
+  if (!d.updated_at) return `${reported} Belum pernah diubah.`;
+  return `${reported} Versi terbaru: ${esc(fmt(d.updated_at))}. ${d.applied
+    ? '<span class="lane-ok">✓ Sudah diterapkan robot.</span>'
+    : '<b>Menunggu robot menerapkannya</b> (robot memeriksa setiap 1 menit, dan harus online).'}`;
+}
+
+function renderSettingsForm() {
+  const { KEYS, MIC, GROUPS } = RobotSettings;
+  const s = settingsView.data.settings;
+  const hint = (d) => (d.hint ? `<small class="muted">${esc(d.hint)}</small>` : '');
+  const field = (k, d) => {
+    const v = s[k];
+    if (d.type === 'bool') return `<label class="check"><input type="checkbox" name="${k}" ${v ? 'checked' : ''}><span>${esc(d.label)}${hint(d)}</span></label>`;
+    if (d.type === 'text') return `<label>${esc(d.label)}<textarea name="${k}" rows="${d.rows}" maxlength="${d.max}">${esc(v)}</textarea>${hint(d)}</label>`;
+    if (d.type === 'enum') {
+      return `<label>${esc(d.label)}<select name="${k}">${Object.entries(d.values).map(([val, txt]) => `<option value="${val}" ${val === v ? 'selected' : ''}>${esc(txt)}</option>`).join('')}
+        ${Object.hasOwn(d.values, v) ? '' : `<option value="${esc(v)}" selected>${esc(v)} (tidak dikenal)</option>`}</select>${hint(d)}</label>`;
+    }
+    return `<label>${esc(d.label)}<input type="number" name="${k}" min="${d.min}" max="${d.max}" step="any" required value="${esc(v)}">
+      <small class="muted">${d.min.toLocaleString('id-ID')}–${d.max.toLocaleString('id-ID')}${d.hint ? `. ${esc(d.hint)}` : ''}</small></label>`;
+  };
+  // both mic profiles side by side, one row per threshold; "batas menunggu ucapan" only matters while talking
+  const micTable = () => {
+    const profiles = ['mic_idle', 'mic_talk'].filter((k) => s[k]);
+    return `<div class="table-scroll"><table class="mic-table"><thead><tr><th scope="col">Ambang</th>${profiles.map((k) => `<th scope="col">${esc(KEYS[k].label)}</th>`).join('')}</tr></thead>
+      <tbody>${Object.entries(MIC).map(([mk, md]) => `<tr><th scope="row">${esc(md.label)}<small class="muted">${md.min.toLocaleString('id-ID')}–${md.max.toLocaleString('id-ID')}${md.hint ? `. ${esc(md.hint)}` : ''}</small></th>
+        ${profiles.map((k) => (md.talkOnly && k === 'mic_idle') || s[k][mk] === undefined ? '<td class="muted">—</td>'
+          : `<td><input type="number" name="${k}.${mk}" min="${md.min}" max="${md.max}" step="any" required value="${esc(s[k][mk])}"
+            aria-label="${esc(`${md.label}, ${KEYS[k].label.toLowerCase()}`)}"></td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  };
+  const groups = Object.entries(GROUPS).map(([g, title]) => {
+    const keys = Object.entries(KEYS).filter(([k, d]) => d.group === g && s[k] !== undefined); // only what the robot reported
+    if (!keys.length) return '';
+    return `<fieldset class="settings-group"><legend>${esc(title)}</legend>${g === 'mic' ? micTable() : keys.map(([k, d]) => field(k, d)).join('')}</fieldset>`;
+  }).join('');
+  $('#settingsBody').innerHTML = `<p id="settingsStatus" class="muted settings-status" aria-live="polite">${settingsStatus(settingsView.data)}</p>
+    <form id="settingsForm" class="settings-form">${groups}
+      <p id="settingsError" class="error" role="alert"></p>
+      <div class="drawer-actions"><button class="primary">Simpan pengaturan</button></div>
+      <p class="muted">Kunci API, PIN, kamera, dan kanal mikrofon hanya bisa diubah di robot.</p></form>`;
+  settingsView.dirty = false;
+}
+
+function readSettingsForm(form) {
+  const out = {};
+  for (const el of form.elements) {
+    if (!el.name) continue;
+    const [k, mk] = el.name.split('.');
+    const d = RobotSettings.KEYS[k];
+    const v = d.type === 'bool' ? el.checked : el.type === 'number' ? (el.value === '' ? NaN : Number(el.value)) : el.value;
+    if (mk) (out[k] ??= {})[mk] = v; else out[k] = v;
+  }
+  return out;
+}
+
+$('#drawerBody').addEventListener('input', (e) => { if (settingsView && e.target.closest('#settingsForm')) settingsView.dirty = true; });
+$('#drawerBody').addEventListener('submit', async (e) => {
+  if (e.target.id !== 'settingsForm') return;
+  e.preventDefault();
+  const id = settingsView.id;
+  const err = $('#settingsError');
+  err.textContent = '';
+  let settings;
+  try { settings = RobotSettings.validate(readSettingsForm(e.target)); } catch (x) { err.textContent = x.message; return; }
+  try {
+    const data = await api(`/api/robots/${id}/settings`, { method: 'PUT', body: { base_updated_at: settingsView.data.updated_at, settings } });
+    if (settingsView?.id !== id) return;
+    settingsView.data = data;
+    renderSettingsForm();
+    $('#settingsStatus').scrollIntoView({ block: 'nearest' });
+    toast('Pengaturan disimpan. Robot menerapkannya dalam 1 menit.');
+  } catch (x) {
+    if (settingsView?.id !== id) return;
+    if (x.status === 409) { // changed on the robot since the form was opened: show its values
+      settingsView.data = await api(`/api/robots/${id}/settings`);
+      renderSettingsForm();
+      toast(x.message);
+    } else err.textContent = x.message;
+  }
+});
+$('#drawerBody').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-robot-settings], [data-settings-back]');
+  if (!b) return;
+  if (b.dataset.robotSettings) {
+    if (laneDirty() && !confirm('Jalur yang sedang digambar belum disimpan. Buang dan buka pengaturan robot?')) return;
+    openRobotSettings(Number(b.dataset.robotSettings)).catch(showError);
+  }
+  else if (!keepSettings()) { settingsView = null; openRobot(Number(b.dataset.settingsBack)).catch(showError); }
+});
+
+/** A heartbeat arrived for the robot whose settings are open: refresh the status line; the form too, unless it is being edited. */
+async function refreshRobotSettings(robotId) {
+  if (settingsView?.id !== robotId || !settingsView.data) return;
+  const data = await api(`/api/robots/${robotId}/settings`);
+  if (settingsView?.id !== robotId) return;
+  const changed = data.updated_at !== settingsView.data.updated_at;
+  if (changed && settingsView.dirty) { $('#settingsStatus').innerHTML = settingsStatus(data); return; } // saving then gets 409 and reloads
+  settingsView.data = data;
+  if (changed) renderSettingsForm(); else $('#settingsStatus').innerHTML = settingsStatus(data);
 }
 
 // ---------- robot map (uploaded by the robot app, POST /api/robot/map) ----------

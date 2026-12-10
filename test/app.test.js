@@ -604,3 +604,65 @@ test('known people: visibility (what the robot may tell others) defaults to name
   assert.equal((await find()).visibility, 'public');
   assert.ok((await (await fetch(`${base}/api/people.csv`, { headers: admin })).text()).includes('Rina;Kak;staf;Sedang hamil, jangan diminta mengangkat barang;;Nama, peran, dan keterangan;'));
 });
+
+test('robot settings: two-way sync (newer side wins), validation, 409, roles, and never in the status everyone sees', async () => {
+  const [admin, managerB, staff] = [await loginAs('admin@x.id'), await loginAs('b@x.id'), await loginAs('staff@x.id')];
+  const robotGet = async (headers = robotAuth) => { const r = await fetch(`${base}/api/robot/settings`, { headers }); return r.status === 200 ? r.json() : r.status; };
+  const put = (body, who = admin) => fetch(`${base}/api/robots/${robotA.id}/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json', ...who }, body: JSON.stringify(body) });
+  const view = () => get(`/api/robots/${robotA.id}/settings`, admin);
+  const mic = (o = {}) => ({ min_level: 500, noise_factor: 3, min_speech_ms: 240, end_silence_ms: 600, no_speech_ms: 7000, max_utterance_ms: 8000, ...o });
+  const robotSettings = { persona: 'Kamu adalah Timo, pemandu mall.', quick_questions: 'Siapa kamu?', greet_visitors: true, listen_for_name: true,
+    stt_engine: 'elevenlabs', stt_auto_language: true, stt_keyterms: 'Timo', mic_idle: mic(), mic_talk: mic({ min_level: 300, max_utterance_ms: 15000 }),
+    face_match_threshold: 0.45, head_tilt_gain: 150, face_follow_mirror: false, face_style: 'kawaii', light_mode: false, debug_mode: false,
+    dock_below: 20, leave_dock_at: 0, arrival_wait_sec: 10 };
+  const beat = (settings, settings_updated_at) => post('/api/robot/events', event('heartbeat', 'info', { battery: 80, settings, settings_updated_at }), robotAuth);
+
+  assert.equal((await fetch(`${base}/api/robots/${robotA.id}/settings`, { headers: admin })).status, 404); // nothing reported yet
+  assert.deepEqual(await robotGet(), { updated_at: null, settings: {} });
+  assert.equal(await robotGet({ Authorization: 'Bearer salah' }), 401);
+
+  // first report: taken even without a stamp; a key the form does not know (sent by mistake) is never stored
+  assert.equal((await beat({ ...robotSettings, claude_api_key: 'sk-rahasia' }, null)).status, 200);
+  let v = await view();
+  assert.deepEqual(v.settings, robotSettings);
+  assert.equal(v.updated_at, null);
+  assert.ok(v.reported_at);
+  const status = (await get('/api/robots', staff)).find((r) => r.id === robotA.id).status;
+  assert.equal(status.battery, 80);
+  assert.ok(!('settings' in status) && !JSON.stringify(status).includes('pemandu mall')); // staff never get the settings
+
+  // dashboard → robot
+  for (const bad of [{ dock_below: 5 }, { stt_engine: 'siri' }, { claude_api_key: 'x' }, { mic_talk: { noise_factor: 20 } }, { greet_visitors: 'ya' }, { persona: 'x'.repeat(20001) }]) {
+    assert.equal((await put({ base_updated_at: null, settings: bad })).status, 400, JSON.stringify(bad).slice(0, 60));
+  }
+  assert.equal((await put({ base_updated_at: null, settings: { dock_below: 25 } }, staff)).status, 403);
+  assert.equal((await put({ base_updated_at: null, settings: { dock_below: 25 } }, managerB)).status, 403);
+  const saved = await (await put({ base_updated_at: null, settings: { dock_below: 25, persona: 'Kamu Timo.', mic_talk: { end_silence_ms: 900 } } })).json();
+  assert.ok(saved.updated_at);
+  assert.equal(saved.applied, false);
+  assert.deepEqual(saved.settings.mic_talk, mic({ min_level: 300, max_utterance_ms: 15000, end_silence_ms: 900 })); // the rest of the profile is kept
+  let r = await robotGet();
+  assert.equal(r.updated_at, saved.updated_at);
+  assert.equal(r.settings.dock_below, 25);
+  assert.equal((await put({ base_updated_at: null, settings: { dock_below: 30 } })).status, 409); // stale form
+
+  // an older robot copy does not overwrite ours; the robot catching up to our version marks it applied
+  await beat({ ...robotSettings, dock_below: 15 }, '2020-01-01T00:00:00Z');
+  v = await view();
+  assert.equal(v.settings.dock_below, 25);
+  assert.equal(v.applied, false);
+  await beat({ ...robotSettings, dock_below: 25, persona: 'Kamu Timo.' }, saved.updated_at);
+  v = await view();
+  assert.equal(v.applied, true);
+  assert.equal(v.settings.mic_talk.end_silence_ms, 900);
+
+  // a newer change made on the robot replaces ours, and a form opened before it gets 409
+  const later = new Date(Date.parse(saved.updated_at) + 60_000).toISOString();
+  await beat({ ...robotSettings, arrival_wait_sec: 30 }, later);
+  v = await view();
+  assert.equal(v.settings.arrival_wait_sec, 30);
+  assert.equal(v.updated_at, later);
+  assert.equal((await robotGet()).updated_at, later);
+  assert.equal((await put({ base_updated_at: saved.updated_at, settings: { dock_below: 30 } })).status, 409);
+  assert.equal((await put({ base_updated_at: later, settings: { dock_below: 30 } })).status, 200);
+});

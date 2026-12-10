@@ -4,6 +4,7 @@ import { join, dirname } from 'node:path';
 import { now, sha256, newToken, fail, checkPassword, hashPassword, createMall, createUser, createRobot } from './db.js';
 import { acceptWebSocket } from './ws.js';
 import '../public/mapmath.js'; // defines globalThis.MapMath, the same map scale the browser uses
+import '../public/robotsettings.js'; // defines globalThis.RobotSettings: keys and ranges, the same ones the settings form uses
 
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const STATIC = {
@@ -11,6 +12,7 @@ const STATIC = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/mapmath.js': ['mapmath.js', 'text/javascript; charset=utf-8'],
+  '/robotsettings.js': ['robotsettings.js', 'text/javascript; charset=utf-8'],
 };
 const SECURITY = {
   'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
@@ -152,7 +154,8 @@ export function createApp(db, { retentionDays = 365 } = {}) {
 
   async function ingest(req, res) {
     const robot = robotFromToken(req);
-    const b = await readJson(req);
+    // heartbeats carry the robot's settings (v0.17.0): a 20 000-character persona in a non-Latin script can pass 64 KB
+    const b = await readJson(req, 256 * 1024);
     const type = typeof b.type === 'string' ? b.type.trim() : '';
     if (!/^[a-z0-9_]{1,64}$/.test(type)) fail(400, 'type tidak valid');
     const level = LEVELS.includes(b.level) ? b.level : 'info'; // never drop an alert over a bad level
@@ -168,7 +171,10 @@ export function createApp(db, { retentionDays = 365 } = {}) {
 
     if (type === 'heartbeat') { // status only; 1440 a day per robot would bury the history
       const version = typeof data.app_version === 'string' ? data.app_version.slice(0, 32) : null;
-      db.prepare('UPDATE robots SET status = ?, app_version = COALESCE(?, app_version) WHERE id = ?').run(JSON.stringify(data), version, robot.id);
+      // the settings go to their own table: the status reaches every user of the mall (staff too), and the persona is long
+      const { settings, settings_updated_at: settingsAt, ...status } = data;
+      db.prepare('UPDATE robots SET status = ?, app_version = COALESCE(?, app_version) WHERE id = ?').run(JSON.stringify(status), version, robot.id);
+      if (settings && typeof settings === 'object' && !Array.isArray(settings)) takeRobotSettings(robot, settings, settingsAt);
       // battery 0 means "no reading yet" in the app contract, so it is not a sample
       if (typeof data.battery === 'number' && data.battery > 0) {
         const last = db.prepare('SELECT MAX(at) AS at FROM battery_samples WHERE robot_id = ?').get(robot.id).at;
@@ -313,6 +319,30 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     const robot = robotFromToken(req);
     const row = db.prepare('SELECT map_name, spots, spots_updated_at FROM robot_maps WHERE robot_id = ?').get(robot.id) ?? fail(404, 'Robot belum mengirim peta');
     send(res, 200, { map_name: row.map_name, updated_at: row.spots_updated_at, spots: readSpots(row.spots) });
+  }
+
+  // ---------- robot settings (two-way; the newer side wins, like spots) ----------
+
+  /** A heartbeat's settings replace our copy only when the robot's change is newer than ours, or when we have none yet. */
+  function takeRobotSettings(robot, settings, stampIn) {
+    const t = stampIn == null ? null : Date.parse(stampIn);
+    const stamp = t == null || Number.isNaN(t) ? null : new Date(t).toISOString();
+    const cur = db.prepare('SELECT updated_at FROM robot_settings WHERE robot_id = ?').get(robot.id);
+    const robotWins = !cur || (stamp !== null && (!cur.updated_at || stamp > cur.updated_at));
+    if (robotWins) {
+      db.prepare(`INSERT INTO robot_settings (robot_id, settings, updated_at, robot_updated_at, reported_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (robot_id) DO UPDATE SET settings = excluded.settings, updated_at = excluded.updated_at,
+        robot_updated_at = excluded.robot_updated_at, reported_at = excluded.reported_at`)
+        .run(robot.id, JSON.stringify(RobotSettings.pick(settings)), stamp, stamp, now());
+    } else {
+      db.prepare('UPDATE robot_settings SET robot_updated_at = ?, reported_at = ? WHERE robot_id = ?').run(stamp, now(), robot.id);
+    }
+  }
+
+  /** GET /api/robot/settings: the robot polls this every 60 s and applies it when updated_at is newer than its own. */
+  function robotSettings(req, res) {
+    const row = db.prepare('SELECT settings, updated_at FROM robot_settings WHERE robot_id = ?').get(robotFromToken(req).id);
+    send(res, 200, { updated_at: row?.updated_at ?? null, settings: row ? JSON.parse(row.settings) : {} });
   }
 
   /** The lane network of one robot, in the contract's shape; nothing drawn yet = updated_at null and empty lists. */
@@ -591,6 +621,27 @@ export function createApp(db, { retentionDays = 365 } = {}) {
         board_tracks: row.board_tracks ? JSON.parse(row.board_tracks) : null, lanes: lanesOf(robot.id),
         lanes_applied: applied ? { ...applied, data: JSON.parse(applied.data) } : null });
     }
+    // robot settings form (managers and admin): our copy, when the robot last reported, and whether it has applied our version
+    if ((m = /^\/api\/robots\/(\d+)\/settings$/.exec(path)) && (M === 'GET' || M === 'PUT')) {
+      requireManager(user);
+      const robot = db.prepare('SELECT id, mall_id FROM robots WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Robot tidak ditemukan');
+      checkMall(user, robot.mall_id);
+      const row = () => db.prepare('SELECT * FROM robot_settings WHERE robot_id = ?').get(robot.id);
+      const out = (r) => ({ settings: JSON.parse(r.settings), updated_at: r.updated_at, robot_updated_at: r.robot_updated_at, reported_at: r.reported_at,
+        applied: !!(r.updated_at && r.robot_updated_at && r.robot_updated_at >= r.updated_at) });
+      const cur = row() ?? fail(404, 'Robot belum melaporkan pengaturannya. Pengaturan ikut terkirim di setiap kabar robot (aplikasi 0.17.0 ke atas).');
+      if (M === 'GET') return send(res, 200, out(cur));
+      const b = await readJson(req, 256 * 1024);
+      // the robot (or another manager) changed the settings since this form was opened: saving would silently undo that
+      if ((b.base_updated_at ?? null) !== cur.updated_at) fail(409, 'Pengaturan robot ini baru saja diubah di tempat lain. Form sudah dimuat ulang, silakan ulangi.');
+      let next;
+      try { next = RobotSettings.validate(b.settings); } catch (e) { fail(400, e.message); }
+      const merged = JSON.parse(cur.settings);
+      for (const [k, v] of Object.entries(next)) merged[k] = RobotSettings.KEYS[k].type === 'mic' ? { ...merged[k], ...v } : v; // a mic profile may be sent in part
+      db.prepare('UPDATE robot_settings SET settings = ?, updated_at = ? WHERE robot_id = ?').run(JSON.stringify(merged), now(), robot.id);
+      broadcast(robot.mall_id, { kind: 'robot', robot_id: robot.id });
+      return send(res, 200, out(row()));
+    }
     // the manager's lane editor sends the whole network; the robot picks it up from GET /api/robot/lanes
     if ((m = /^\/api\/robots\/(\d+)\/lanes$/.exec(path)) && M === 'PUT') {
       requireManager(user);
@@ -732,6 +783,7 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       if (path === '/api/robot/spots' && req.method === 'GET') return robotSpots(req, res);
       if (path === '/api/robot/people' && req.method === 'GET') return robotPeople(req, res);
       if (path === '/api/robot/lanes' && req.method === 'GET') return robotLanes(req, res);
+      if (path === '/api/robot/settings' && req.method === 'GET') return robotSettings(req, res);
       const face = /^\/api\/robot\/people\/([^/]+)\/face$/.exec(path);
       if (face && req.method === 'POST') return await enrollFace(req, res, decodeURIComponent(face[1]));
       if (path === '/healthz') return send(res, 200, { ok: true });

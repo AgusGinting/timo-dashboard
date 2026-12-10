@@ -931,3 +931,22 @@ kbd { font: inherit; font-size: .85em; font-weight: 600; border: 1px solid var(-
 .person-form fieldset.visibility small { font-size: .82rem; }
 .vis-tag { display: inline-block; margin-top: .2rem; font-size: .78rem; color: var(--ink-2); }
 .vis-tag.vis-hidden { font-weight: 600; }
+/* robot settings (from the dashboard) */
+.settings-back { margin-top: 0; }
+.settings-status { margin: 1rem 0; }
+.settings-form { display: grid; gap: 1rem; }
+.settings-group { border: 1px solid var(--rule); border-radius: 8px; padding: .8rem 1rem 1rem; margin: 0; display: grid; gap: .85rem; min-width: 0; }
+.settings-group legend { padding: 0 .35rem; font-weight: 700; }
+.settings-group > label:not(.check) { display: grid; gap: .3rem; }
+.settings-group textarea { font: inherit; color: inherit; padding: .5rem .6rem; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); resize: vertical; }
+.settings-group small { display: block; font-size: .8rem; font-weight: 400; }
+.settings-group .check { display: flex; align-items: flex-start; gap: .55rem; }
+.settings-group .check input { min-height: 0; margin-top: .2rem; }
+.settings-group input[type="number"] { max-width: 10rem; }
+.table-scroll { overflow-x: auto; }
+.mic-table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+.mic-table th, .mic-table td { padding: .45rem .5rem; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+.mic-table thead th { font-size: .85rem; }
+.mic-table tbody th { font-weight: 500; }
+.mic-table input { width: 7.5rem; max-width: 100%; }
+.settings-form .error:empty { display: none; }
