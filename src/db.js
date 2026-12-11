@@ -143,6 +143,10 @@ export function openDb(path) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('robot_maps') WHERE name = 'board_tracks'").get()) {
     db.exec('ALTER TABLE robot_maps ADD COLUMN board_tracks TEXT');
   }
+  // added in v0.21.0: which trips use the lanes, JSON [{from, to}] ("*" = anywhere); null = every trip (the old behaviour)
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('robot_lanes') WHERE name = 'routes'").get()) {
+    db.exec('ALTER TABLE robot_lanes ADD COLUMN routes TEXT');
+  }
   return db;
 }
 

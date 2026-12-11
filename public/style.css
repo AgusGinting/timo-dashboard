@@ -950,3 +950,15 @@ kbd { font: inherit; font-size: .85em; font-weight: 600; border: 1px solid var(-
 .mic-table tbody th { font-weight: 500; }
 .mic-table input { width: 7.5rem; max-width: 100%; }
 .settings-form .error:empty { display: none; }
+/* lane waypoint preview (selected lane) and its spacing field */
+.map-view .lane-dot { fill: #fff; stroke: #0a5c3f; stroke-width: 1.5px; vector-effect: non-scaling-stroke; pointer-events: none; }
+.lane-spacing { display: grid; gap: .3rem; margin: .5rem 0; }
+.lane-spacing input { max-width: 7rem; }
+.lane-spacing small { font-size: .8rem; }
+/* which trips use the lanes */
+.lane-routes { border: 1px solid var(--rule); border-radius: 8px; padding: .6rem .8rem .8rem; margin: .6rem 0; display: grid; gap: .45rem; min-width: 0; }
+.lane-routes legend { padding: 0 .3rem; font-weight: 600; }
+.route-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; }
+.route-rows li { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.route-rows select { flex: 1 1 8rem; min-width: 0; }
+.lane-routes > button { justify-self: start; }

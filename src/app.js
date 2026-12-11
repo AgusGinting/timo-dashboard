@@ -71,9 +71,15 @@ function checkLanes(map, b) {
     const pair = [e.from, e.to].sort().join(' ');
     if (pairs.has(pair)) fail(400, `Ruas ${e.id} dobel: ${e.from} dan ${e.to} sudah tersambung`); // both directions are one lane
     pairs.add(pair);
-    return { id: e.id, from: e.from, to: e.to };
+    if (e.spacing != null && !(finite(e.spacing) && e.spacing >= 0.3 && e.spacing <= 5)) fail(400, `Jarak antar titik ruas ${e.id} harus 0,3–5 m`);
+    return { id: e.id, from: e.from, to: e.to, ...(e.spacing != null && { spacing: e.spacing }) }; // no spacing = the robot's 1 m
   });
-  return { nodes, edges };
+  // routes: null = lanes for every trip; [] = for none; each {from, to} works both ways, "*" = anywhere
+  const routeName = (s) => typeof s === 'string' && s.trim().length >= 1 && s.trim().length <= 80;
+  if (b.routes != null && (!Array.isArray(b.routes) || b.routes.length > 50 || !b.routes.every((r) => routeName(r?.from) && routeName(r?.to)))) {
+    fail(400, 'routes harus daftar (paling banyak 50) berisi {from, to}: nama lokasi 1–80 karakter atau "*"');
+  }
+  return { nodes, edges, routes: b.routes?.map((r) => ({ from: r.from.trim(), to: r.to.trim() })) ?? null };
 }
 
 /** The editable fields of a known person; name is required. */
@@ -350,9 +356,9 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     const l = db.prepare('SELECT * FROM robot_lanes WHERE robot_id = ?').get(robotId);
     if (!l) {
       const map = db.prepare('SELECT map_name FROM robot_maps WHERE robot_id = ?').get(robotId);
-      return { map_name: map?.map_name ?? null, updated_at: null, enabled: false, nodes: [], edges: [] };
+      return { map_name: map?.map_name ?? null, updated_at: null, enabled: false, nodes: [], edges: [], routes: null };
     }
-    return { map_name: l.map_name, updated_at: l.updated_at, enabled: l.enabled === 1, nodes: JSON.parse(l.nodes), edges: JSON.parse(l.edges) };
+    return { map_name: l.map_name, updated_at: l.updated_at, enabled: l.enabled === 1, nodes: JSON.parse(l.nodes), edges: JSON.parse(l.edges), routes: l.routes ? JSON.parse(l.routes) : null };
   }
 
   /** GET /api/robot/lanes: the robot polls this every 60 s (and on "Terapkan jalur") and writes the lanes to its navigation board. */
@@ -605,6 +611,14 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       return send(res, 200, { ok: true });
     }
 
+    // "Muat peta dari robot": the robot uploads its current map at once (POST /api/robot/map → 'map' broadcast)
+    if ((m = /^\/api\/robots\/(\d+)\/map\/refresh$/.exec(path)) && M === 'POST') {
+      const robot = db.prepare('SELECT id, mall_id FROM robots WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Robot tidak ditemukan');
+      checkMall(user, robot.mall_id);
+      const ws = live.get(robot.id) ?? fail(409, 'Robot sedang tidak tersambung ke dashboard, jadi petanya belum bisa diminta. Coba lagi setelah robot online.');
+      ws.text('{"type":"map_requested"}');
+      return send(res, 200, { ok: true });
+    }
     if ((m = /^\/api\/robots\/(\d+)\/map(\.png)?$/.exec(path)) && M === 'GET') {
       const robot = db.prepare('SELECT id, mall_id FROM robots WHERE id = ?').get(Number(m[1])) ?? fail(404, 'Robot tidak ditemukan');
       checkMall(user, robot.mall_id);
@@ -652,12 +666,12 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       if (row.resolution == null || !row.origin) fail(409, 'Peta ini belum punya skala dari robot, jadi jalurnya belum bisa digambar');
       const b = await readJson(req, 512 * 1024);
       if ((b.base_updated_at ?? null) !== lanesOf(robot.id).updated_at) fail(409, 'Jalur di peta ini baru saja diubah di tempat lain. Peta sudah dimuat ulang, silakan ulangi.');
-      const { nodes, edges } = checkLanes({ ...row, origin: JSON.parse(row.origin) }, b);
+      const { nodes, edges, routes } = checkLanes({ ...row, origin: JSON.parse(row.origin) }, b);
       const at = now();
-      db.prepare(`INSERT INTO robot_lanes (robot_id, map_name, enabled, nodes, edges, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+      db.prepare(`INSERT INTO robot_lanes (robot_id, map_name, enabled, nodes, edges, routes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (robot_id) DO UPDATE SET map_name = excluded.map_name, enabled = excluded.enabled, nodes = excluded.nodes,
-        edges = excluded.edges, updated_at = excluded.updated_at`)
-        .run(robot.id, row.map_name, b.enabled ? 1 : 0, JSON.stringify(nodes), JSON.stringify(edges), at);
+        edges = excluded.edges, routes = excluded.routes, updated_at = excluded.updated_at`)
+        .run(robot.id, row.map_name, b.enabled ? 1 : 0, JSON.stringify(nodes), JSON.stringify(edges), routes && JSON.stringify(routes), at);
       broadcast(robot.mall_id, { kind: 'map', robot_id: robot.id });
       return send(res, 200, lanesOf(robot.id));
     }

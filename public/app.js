@@ -1091,7 +1091,8 @@ const editingSpots = (r, map) => spotEdit?.robotId === r.id && canEditSpots(map)
 const mm = (v) => Math.round(v * 1000) / 1000; // positions from a click are kept to the millimeter
 
 function mapSection(r, map) {
-  if (!map) return '<h3>Peta</h3><p class="empty">Robot belum mengirim peta. Peta dikirim aplikasi robot (versi 0.5.0 ke atas) saat tersambung ke robot.</p>';
+  if (!map) return `<h3>Peta</h3><p class="empty">Robot belum mengirim peta. Peta dikirim aplikasi robot (versi 0.5.0 ke atas) saat tersambung ke robot.</p>
+    <div class="map-tools"><button class="small" data-map-load>Muat peta dari robot</button></div>`;
   const src = `/api/robots/${r.id}/map.png?v=${encodeURIComponent(map.at)}`;
   const ed = editingSpots(r, map);
   const f = ed && spotEdit.form;
@@ -1112,7 +1113,8 @@ function mapSection(r, map) {
   const big = mapBig();
   const led = editingLanes(r, map);
   const tools = `<div class="map-tools"><button class="small" data-map-big aria-label="${big ? 'Kecilkan peta, kembali ke panel robot' : 'Perbesar peta ke layar penuh'}">${big ? 'Kecilkan peta' : 'Perbesar peta'}</button>
-    ${!canEditSpots(map) ? '' : ed ? '<button class="small" data-spot-add>Tambah titik</button><button class="small" data-spot-done>Selesai mengubah</button>'
+    ${ed || led ? '' : '<button class="small" data-map-load title="Robot mengirim peta yang sedang dipakainya sekarang">Muat ulang dari robot</button>'}
+    ${!canEditSpots(map) ? '' : ed ?'<button class="small" data-spot-add>Tambah titik</button><button class="small" data-spot-done>Selesai mengubah</button>'
       : led ? laneTools() : '<button class="small" data-spot-edit>Ubah titik lokasi</button><button class="small" data-lane-edit>Ubah jalur</button>'}</div>`;
   const img = `<img id="mapImg" src="${src}" width="${map.width}" height="${map.height}" alt="${esc(`Peta ${map.map_name || ''} dari ${r.name}`)}">
     <svg id="mapMarks" ${ed || led ? 'class="editable"' : ''} viewBox="0 0 ${map.width} ${map.height}" preserveAspectRatio="none" aria-hidden="true"></svg>
@@ -1138,6 +1140,19 @@ function mapSection(r, map) {
       <figcaption>${calibrated(map) ? '<span id="robotWhere" class="robot-where"></span>' : ''}<span id="mapNote" class="muted"></span></figcaption>
     </figure>
     <div class="map-side map-rest">${form}${calibrated(map) ? lanePanel(map, led) : ''}<h4 class="spot-head">Titik lokasi dan urutan patroli (${n})</h4>${spots}</div>`;
+}
+
+/** Asks the robot, over its live socket, to send its current map now; the 'map' broadcast then redraws this panel. */
+async function loadMapFromRobot(b) {
+  b.disabled = true;
+  try {
+    await api(`/api/robots/${robotDetail.id}/map/refresh`, { method: 'POST' });
+    toast('Peta diminta dari robot. Biasanya tampil dalam 5–30 detik (aplikasi robot 0.23.0 ke atas).');
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    b.disabled = false;
+  }
 }
 
 function renderMap() {
@@ -1195,11 +1210,19 @@ $('#drawerBody').addEventListener('click', (e) => {
   if (!b || !robotDetail) return;
   const map = robotDetail.map;
   if (b.matches('[data-map-big]')) setMapBig(!mapBig());
+  else if (b.matches('[data-map-load]')) loadMapFromRobot(b);
   else if (b.matches('[data-spot-edit]')) { spotEdit = { robotId: robotDetail.id, form: null, drag: null }; renderMap(); $('[data-spot-add]').focus(); }
   else if (b.matches('[data-lane-edit]')) startLaneEdit();
   else if (b.matches('[data-lane-undo]')) laneUndo();
   else if (b.matches('[data-lane-del]')) laneDeleteSelected();
   else if (b.matches('[data-lane-save]')) saveLanes();
+  else if (b.matches('[data-route-add]')) {
+    laneChange(() => laneEdit.routes.push(newRoute()));
+    $(`[data-route-from="${laneEdit.routes.length - 1}"]`)?.focus();
+  } else if (b.matches('[data-route-del]')) {
+    laneChange(() => laneEdit.routes.splice(Number(b.dataset.routeDel), 1));
+    $('[data-route-add]')?.focus();
+  }
   else if (b.matches('[data-lane-restore]')) { // the undo: switch off and save; the lanes stay stored for next time
     if (!confirm('Kembalikan jalur asli AlphaMap di robot? Sakelar "Robot wajib lewat jalur" dimatikan dan disimpan, lalu robot berjalan bebas lagi dalam ±1 menit. Lorong yang digambar tetap tersimpan.'
       + (laneDirty() ? ' Perubahan lain yang belum disimpan ikut tersimpan.' : ''))) return;
@@ -1384,25 +1407,30 @@ function updateMapMarks(r, map) {
 
 let laneEdit = null; // { robotId, enabled, nodes, edges, base (updated_at it started from), sel: null | {node} | {edge}, drag, past: [] }
 const editingLanes = (r, map) => laneEdit?.robotId === r.id && canEditSpots(map) && !spotEdit;
-const laneView = (map) => (laneEdit?.robotId === robotDetail?.id ? laneEdit : map.lanes ?? { nodes: [], edges: [], enabled: false });
+const laneView = (map) => (laneEdit?.robotId === robotDetail?.id ? laneEdit : map.lanes ?? { nodes: [], edges: [], enabled: false, routes: null });
 const laneDirty = () => {
   const l = laneEdit && robotDetail?.map?.lanes;
-  return !!l && JSON.stringify([laneEdit.enabled, laneEdit.nodes, laneEdit.edges]) !== JSON.stringify([l.enabled, l.nodes, l.edges]);
+  return !!l && JSON.stringify([laneEdit.enabled, laneEdit.nodes, laneEdit.edges, laneEdit.routes]) !== JSON.stringify([l.enabled, l.nodes, l.edges, l.routes ?? null]);
 };
 const nextId = (prefix, list) => `${prefix}${Math.max(0, ...list.map((x) => Number(x.id.slice(prefix.length)) || 0)) + 1}`;
 const laneLength = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const meters = (v) => `${v.toLocaleString('id-ID', { maximumFractionDigits: 1 })} m`;
+/** Where along a lane (0–1) the robot puts its waypoints: every `spacing` m (robot default 1 m), always ending on the far node. */
+const lanePointsOn = (len, spacing = 1) => {
+  const n = Math.max(1, Math.ceil(len / spacing - 1e-9));
+  return Array.from({ length: n }, (_, i) => Math.min(1, ((i + 1) * spacing) / (len || 1)));
+};
 
 function startLaneEdit() {
   const l = robotDetail.map.lanes;
-  laneEdit = { robotId: robotDetail.id, enabled: l.enabled, nodes: structuredClone(l.nodes), edges: structuredClone(l.edges), base: l.updated_at, sel: null, drag: null, past: [] };
+  laneEdit = { robotId: robotDetail.id, enabled: l.enabled, nodes: structuredClone(l.nodes), edges: structuredClone(l.edges), routes: structuredClone(l.routes ?? null), base: l.updated_at, sel: null, drag: null, past: [] };
   renderMap();
   $('[data-lane-done]')?.focus();
 }
 
 /** Remembers the network before a change, for Batalkan. */
 function laneChange(fn) {
-  laneEdit.past.push(structuredClone({ enabled: laneEdit.enabled, nodes: laneEdit.nodes, edges: laneEdit.edges }));
+  laneEdit.past.push(structuredClone({ enabled: laneEdit.enabled, nodes: laneEdit.nodes, edges: laneEdit.edges, routes: laneEdit.routes }));
   fn();
   renderMap();
 }
@@ -1432,9 +1460,9 @@ function laneConnect(a, b) {
 
 async function saveLanes() {
   const id = robotDetail.id;
-  const { enabled, nodes, edges, base } = laneEdit;
+  const { enabled, nodes, edges, routes, base } = laneEdit;
   try {
-    const lanes = await api(`/api/robots/${id}/lanes`, { method: 'PUT', body: { base_updated_at: base, enabled, nodes, edges } });
+    const lanes = await api(`/api/robots/${id}/lanes`, { method: 'PUT', body: { base_updated_at: base, enabled, nodes, edges, routes } });
     if (robotDetail?.id !== id || !laneEdit) return;
     robotDetail.map.lanes = lanes;
     Object.assign(laneEdit, { base: lanes.updated_at, past: [] });
@@ -1486,8 +1514,35 @@ function laneApplied(map) {
   }
   const old = map.lanes?.updated_at && a.data?.updated_at && a.data.updated_at !== map.lanes.updated_at;
   return `Terakhir diterapkan ke robot: ${esc(fmt(a.at))} <span class="${ok ? 'lane-ok' : 'lane-fail'}">${ok ? '✓ berhasil' : '✗ gagal'}</span>`
-    + `${!ok && a.message ? ` (${esc(a.message)})` : ''}${old ? '. Itu versi sebelumnya; versi terbaru belum diterapkan.' : ''}`;
+    + `${a.message && (!ok || a.data?.mode === 'points') ? ` (${esc(a.message)})` : ''}${old ? '. Itu versi sebelumnya; versi terbaru belum diterapkan.' : ''}`;
 }
+
+// routes: which trips use the lanes. null = every trip; [] = none; {from, to} works both ways, "*" = anywhere
+const routeName = (v) => (v === '*' ? 'Mana saja' : v);
+const laneRoutesText = (routes) => (!routes ? 'Dipakai untuk semua perjalanan.'
+  : routes.length ? `Dipakai hanya untuk: ${routes.map((r) => `${esc(routeName(r.from))} ↔ ${esc(routeName(r.to))}`).join(', ')}.`
+    : 'Tidak dipakai untuk perjalanan apa pun (belum ada rute).');
+
+function laneRoutesForm(map, routes) {
+  const opts = (v) => {
+    const names = map.spots.map((s) => s.name);
+    const known = v === '*' || names.some((n) => n.toLowerCase() === v.toLowerCase()); // the robot ignores case too
+    return `<option value="*" ${v === '*' ? 'selected' : ''}>Mana saja</option>${names.map((n) => `<option ${n.toLowerCase() === v.toLowerCase() ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+      ${known ? '' : `<option value="${esc(v)}" selected>${esc(v)} (tidak ada di peta)</option>`}`;
+  };
+  return `<fieldset class="lane-routes"><legend>Jalur dipakai untuk</legend>
+    <label class="check"><input type="radio" name="laneRoutes" value="all" data-lane-routes ${routes ? '' : 'checked'}> Semua perjalanan</label>
+    <label class="check"><input type="radio" name="laneRoutes" value="some" data-lane-routes ${routes ? 'checked' : ''}> Hanya antara lokasi tertentu</label>
+    ${routes ? `<p class="muted">Patroli, mengantar, dan kembali ke titik tunggu memakai jalur hanya pada rute ini, dua arah. Perjalanan lain berjalan bebas.</p>
+      ${routes.length ? `<ul class="route-rows">${routes.map((r, i) => `<li>
+        <select data-route-from="${i}" aria-label="Dari, rute ${i + 1}">${opts(r.from)}</select><span aria-hidden="true">↔</span>
+        <select data-route-to="${i}" aria-label="Ke, rute ${i + 1}">${opts(r.to)}</select>
+        <button type="button" class="small" data-route-del="${i}" aria-label="Hapus rute ${i + 1}">Hapus</button></li>`).join('')}</ul>`
+        : '<p class="lane-warn" role="note">Belum ada rute: jalur tidak dipakai untuk perjalanan apa pun.</p>'}
+      <button type="button" class="small" data-route-add ${routes.length >= 50 ? 'disabled' : ''}>Tambah rute</button>` : ''}
+  </fieldset>`;
+}
+const newRoute = () => { const s = robotDetail.map.spots; return { from: s[0]?.name ?? '*', to: s[1]?.name ?? '*' }; };
 
 function lanePanel(map, led) {
   const l = laneView(map);
@@ -1504,8 +1559,12 @@ function lanePanel(map, led) {
       ${map.lanes?.enabled && map.lanes.edges.length ? '<p><button type="button" class="small" data-lane-restore>Kembalikan jalur asli robot</button></p>' : ''}`
       : `<p>${l.enabled ? 'Robot wajib lewat jalur ini saat mengantar, berpatroli, dan kembali ke titik tunggu.' : 'Tersimpan, tapi tidak wajib: robot berjalan bebas.'}</p>`}
     <p class="muted">${num(l.nodes.length)} simpang, ${num(l.edges.length)} ruas, total ${meters(total)}.${led ? (laneDirty() ? ' <b>Belum disimpan.</b>' : ' Tersimpan.') : ''}</p>
+    ${led ? laneRoutesForm(map, l.routes) : `<p>${laneRoutesText(l.routes)}</p>`}
     ${sel ? `<p class="lane-sel" role="status">${sel.node ? `Simpang ${esc(sel.node)} dipilih. Klik tempat kosong untuk menarik lorong dari sini, atau klik simpang lain untuk menyambungnya.`
       : selEdge ? `Ruas ${esc(selEdge.from)}–${esc(selEdge.to)} dipilih (${meters(laneLength(byId.get(selEdge.from), byId.get(selEdge.to)))}).` : ''}</p>` : ''}
+    ${selEdge ? `<label class="lane-spacing">Jarak antar titik di ruas ini (m)
+      <input type="number" data-lane-spacing min="0.3" max="5" step="0.1" value="${selEdge.spacing ?? 1}">
+      <small class="muted">0,3–5 m, bawaan 1 m. Robot melewati ruas ini sebagai ${num(lanePointsOn(laneLength(byId.get(selEdge.from), byId.get(selEdge.to)), selEdge.spacing).length)} titik (pratinjau di peta). Lebih rapat = lebih menempel ke jalur.</small></label>` : ''}
     ${far.length ? `<div class="lane-warn" role="note"><b>Mungkin tidak terjangkau lewat jalur</b> (lebih dari 1,5 m dari lorong terdekat):
       <ul>${far.map(({ s, d }) => `<li>${esc(s.name)}: ${meters(d)}</li>`).join('')}</ul></div>` : ''}
     <p id="laneApplied" class="muted">${laneApplied(map)}</p></section>`;
@@ -1529,7 +1588,13 @@ function laneMarks(r, map, u) {
     return led ? `<g data-edge="${esc(e.id)}">${line(a, b, 'hit-line', u * 2.4)}${lane}</g>` : lane;
   }).join('');
   if (!led) return { under, over: '' };
-  const over = l.nodes.map((n) => {
+  const se = laneEdit.sel?.edge && l.edges.find((e) => e.id === laneEdit.sel.edge);
+  const [wa, wb] = se ? [se.from, se.to].map((id) => l.nodes.find((n) => n.id === id)) : [];
+  const dots = se && wa && wb ? lanePointsOn(laneLength(wa, wb), se.spacing).map((t) => {
+    const [a, b] = [at.get(se.from), at.get(se.to)];
+    return `<circle class="lane-dot" cx="${(a.px + (b.px - a.px) * t).toFixed(1)}" cy="${(a.py + (b.py - a.py) * t).toFixed(1)}" r="${u * 0.35}"/>`;
+  }).join('') : '';
+  const over = dots + l.nodes.map((n) => {
     const p = at.get(n.id);
     const sel = laneEdit.sel?.node === n.id;
     return `<g class="lane-node${sel ? ' selected' : ''}" data-node="${esc(n.id)}"><circle class="hit" cx="${p.px}" cy="${p.py}" r="${u * 2}"/>
@@ -1584,6 +1649,23 @@ $('#drawerBody').addEventListener('pointerup', (e) => {
 $('#drawerBody').addEventListener('pointercancel', () => { if (laneEdit?.drag) { laneEdit.drag = null; redrawMarks(); } });
 $('#drawerBody').addEventListener('change', (e) => {
   if (laneEdit && e.target.matches('[data-lane-enabled]')) { laneChange(() => { laneEdit.enabled = e.target.checked; }); $('[data-lane-enabled]')?.focus(); }
+  if (laneEdit && e.target.matches('[data-lane-routes]')) {
+    laneChange(() => { laneEdit.routes = e.target.value === 'all' ? null : [newRoute()]; });
+    $(`[data-lane-routes][value="${e.target.value}"]`)?.focus();
+  }
+  const ri = e.target.dataset?.routeFrom ?? e.target.dataset?.routeTo;
+  if (laneEdit && ri !== undefined) {
+    const key = e.target.dataset.routeFrom !== undefined ? 'from' : 'to';
+    laneChange(() => { laneEdit.routes[Number(ri)][key] = e.target.value; });
+    $(`[data-route-${key}="${ri}"]`)?.focus();
+  }
+  if (laneEdit?.sel?.edge && e.target.matches('[data-lane-spacing]')) {
+    const v = Number(e.target.value);
+    const edge = laneEdit.edges.find((x) => x.id === laneEdit.sel.edge);
+    if (!(v >= 0.3 && v <= 5)) { e.target.value = edge.spacing ?? 1; return toast('Jarak antar titik harus 0,3–5 m.'); }
+    laneChange(() => { if (v === 1) delete edge.spacing; else edge.spacing = v; }); // 1 m is the robot's default: leave it unset
+    $('[data-lane-spacing]')?.focus();
+  }
 });
 document.addEventListener('keydown', (e) => { // Delete removes the selected node or lane
   if (laneEdit?.sel && ['Delete', 'Backspace'].includes(e.key) && !e.target.matches('input, textarea, select')) { e.preventDefault(); laneDeleteSelected(); }

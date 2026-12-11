@@ -30,9 +30,13 @@ globalThis.RobotSettings = (() => {
     leave_dock_at: { type: 'num', min: 0, max: 100, group: 'battery', label: 'Kembali bertugas saat baterai ≥ (%)',
       hint: 'Setelah pulang sendiri karena baterai lemah. 0 = mati. Robot menaikkannya minimal ke ambang pulang + 10.' },
     arrival_wait_sec: { type: 'num', min: 0, max: 600, group: 'nav', label: 'Lama menunggu di tujuan (detik)', hint: 'Sebelum kembali ke titik tunggu.' },
+    music_on_patrol: { type: 'bool', group: 'music', label: 'Putar lagu saat patroli', hint: 'Jingle Bells, berulang.' },
+    music_when_idle: { type: 'bool', group: 'music', label: 'Putar lagu saat diam menunggu' },
+    music_volume: { type: 'num', min: 0, max: 100, group: 'music', label: 'Volume lagu (%)' },
+    christmas_on_patrol: { type: 'bool', group: 'music', label: 'Hiasan Natal dan salju saat patroli' },
     debug_mode: { type: 'bool', group: 'other', label: 'Mode debug: log di layar utama' },
   };
-  const GROUPS = { ai: 'AI', listen: 'Mendengar', mic: 'Ambang suara', face: 'Wajah dan kepala', battery: 'Baterai', nav: 'Navigasi', other: 'Lainnya' };
+  const GROUPS = { ai: 'AI', listen: 'Mendengar', mic: 'Ambang suara', face: 'Wajah dan kepala', battery: 'Baterai', nav: 'Navigasi', music: 'Musik dan hiasan', other: 'Lainnya' };
   const inRange = (v, d) => typeof v === 'number' && Number.isFinite(v) && v >= d.min && v <= d.max;
 
   /** Throws Error(message in Indonesian) on the first bad key; returns a clean copy (only known keys). */

@@ -525,7 +525,7 @@ test('lanes: robot GET, editor PUT with validation and 409, board_tracks from th
   assert.equal((await post('/api/robot/map', map({ resolution: 0.1, origin: { x: -3, y: -2, yaw: 0 }, board_tracks: tracks }), robotAuth)).status, 200);
 
   assert.equal((await robotGet()).status, 200);
-  assert.deepEqual(await (await robotGet()).json(), { map_name: 'lantai1', updated_at: null, enabled: false, nodes: [], edges: [] });
+  assert.deepEqual(await (await robotGet()).json(), { map_name: 'lantai1', updated_at: null, enabled: false, nodes: [], edges: [], routes: null });
   assert.equal((await fetch(`${base}/api/robot/lanes`, { headers: { Authorization: 'Bearer salah' } })).status, 401);
 
   let m = await get(`/api/robots/${robotA.id}/map`, admin);
@@ -534,7 +534,7 @@ test('lanes: robot GET, editor PUT with validation and 409, board_tracks from th
   assert.equal(m.lanes_applied, null);
 
   const nodes = [{ id: 'n1', x: -1, y: 0 }, { id: 'n2', x: 1.5, y: 0 }, { id: 'n3', x: 1.5, y: 2 }];
-  const edges = [{ id: 'e1', from: 'n1', to: 'n2' }, { id: 'e2', from: 'n2', to: 'n3' }];
+  const edges = [{ id: 'e1', from: 'n1', to: 'n2' }, { id: 'e2', from: 'n2', to: 'n3', spacing: 0.5 }]; // spacing: m between the robot's waypoints, optional
   const good = { base_updated_at: null, enabled: true, nodes, edges };
   for (const bad of [
     { ...good, edges: [...edges, { id: 'e3', from: 'n3', to: 'n9' }] }, // to a missing node
@@ -544,6 +544,9 @@ test('lanes: robot GET, editor PUT with validation and 409, board_tracks from th
     { ...good, nodes: [...nodes, { id: 'n4', x: 50, y: 0 }] }, // outside the map
     { ...good, nodes: [...nodes, { id: 'n4', x: null, y: 0 }] },
     { ...good, enabled: 'ya' },
+    ...[0.2, 6, '1', true].map((spacing) => ({ ...good, edges: [edges[0], { ...edges[1], spacing }] })), // spacing 0.3–5 m
+    ...[{}, [{ from: 'Lobi' }], [{ from: '', to: 'Toilet' }], [{ from: 'x'.repeat(81), to: '*' }], [{ from: 1, to: '*' }], Array(51).fill({ from: '*', to: 'Dock' })]
+      .map((routes) => ({ ...good, routes })), // routes: ≤ 50 of {from, to}, names 1–80 characters or "*"
     { ...good, nodes: Array.from({ length: 501 }, (_, i) => ({ id: `n${i}`, x: 0, y: 0 })), edges: [] },
   ]) assert.equal((await put(bad)).status, 400, JSON.stringify(bad).slice(0, 120));
   assert.equal((await put(good, staff)).status, 403);
@@ -551,10 +554,17 @@ test('lanes: robot GET, editor PUT with validation and 409, board_tracks from th
 
   const saved = await (await put(good)).json();
   assert.ok(saved.updated_at);
-  assert.deepEqual(await (await robotGet()).json(), { map_name: 'lantai1', updated_at: saved.updated_at, enabled: true, nodes, edges });
+  assert.deepEqual(await (await robotGet()).json(), { map_name: 'lantai1', updated_at: saved.updated_at, enabled: true, nodes, edges, routes: null }); // no routes = lanes for every trip
   assert.equal((await put(good)).status, 409); // base_updated_at null is stale now
   assert.equal((await put({ ...good, base_updated_at: saved.updated_at, enabled: false })).status, 200);
   assert.equal((await (await robotGet()).json()).enabled, false);
+  // routes: kept as given (trimmed); [] = no trip uses the lanes; null again = every trip
+  let r = await (await put({ ...good, base_updated_at: (await (await robotGet()).json()).updated_at, routes: [{ from: ' Lobi ', to: 'Toilet' }, { from: '*', to: 'Dock' }] })).json();
+  assert.deepEqual((await (await robotGet()).json()).routes, [{ from: 'Lobi', to: 'Toilet' }, { from: '*', to: 'Dock' }]);
+  r = await (await put({ ...good, base_updated_at: r.updated_at, routes: [] })).json();
+  assert.deepEqual((await (await robotGet()).json()).routes, []);
+  r = await (await put({ ...good, base_updated_at: r.updated_at, enabled: false, routes: null })).json();
+  assert.equal((await (await robotGet()).json()).routes, null);
 
   // a new map upload keeps the lanes; one without board_tracks (older app) stores none
   assert.equal((await post('/api/robot/map', map({ resolution: 0.1, origin: { x: -3, y: -2, yaw: 0 } }), robotAuth)).status, 200);
@@ -665,6 +675,21 @@ test('robot settings: two-way sync (newer side wins), validation, 409, roles, an
   assert.equal((await robotGet()).updated_at, later);
   assert.equal((await put({ base_updated_at: saved.updated_at, settings: { dock_below: 30 } })).status, 409);
   assert.equal((await put({ base_updated_at: later, settings: { dock_below: 30 } })).status, 200);
+});
+
+test('map refresh: asks only that robot over its live socket ({"type":"map_requested"}); 409 when offline', async () => {
+  const staff = await loginAs('staff@x.id'); // mall A
+  const other = createRobot(db, { mall_id: mallA, name: 'Timo A3' });
+  const refresh = (id, who = staff) => fetch(`${base}/api/robots/${id}/map/refresh`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...who }, body: '{}' });
+  assert.equal((await refresh(other.id)).status, 409); // not connected
+  const [wsA, wsOther] = [await wsOpen(robotA.token), await wsOpen(other.token)];
+  assert.equal((await refresh(robotA.id)).status, 200);
+  await until(() => wsA.rx.includes(Buffer.concat([Buffer.from([0x81, 24]), Buffer.from('{"type":"map_requested"}')])));
+  await sleep(100);
+  assert.equal(wsOther.rx.length, 0);
+  assert.equal((await refresh(robotA.id, await loginAs('b@x.id'))).status, 403); // mall B's manager
+  wsA.sock.destroy(); wsOther.sock.destroy();
+  await sleep(50);
 });
 
 test('robot settings: a save nudges that robot over its live socket ({"type":"settings_changed"}), nobody else', async () => {
