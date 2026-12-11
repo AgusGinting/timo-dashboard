@@ -640,6 +640,7 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       for (const [k, v] of Object.entries(next)) merged[k] = RobotSettings.KEYS[k].type === 'mic' ? { ...merged[k], ...v } : v; // a mic profile may be sent in part
       db.prepare('UPDATE robot_settings SET settings = ?, updated_at = ? WHERE robot_id = ?').run(JSON.stringify(merged), now(), robot.id);
       broadcast(robot.mall_id, { kind: 'robot', robot_id: robot.id });
+      live.get(robot.id)?.text('{"type":"settings_changed"}'); // robot fetches GET /api/robot/settings now; offline → its 60 s poll
       return send(res, 200, out(row()));
     }
     // the manager's lane editor sends the whole network; the robot picks it up from GET /api/robot/lanes

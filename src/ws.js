@@ -1,5 +1,5 @@
 // A minimal server side of RFC 6455, enough for the robot's live position stream (robot → server text frames).
-// The server only ever sends pong and close.
+// The server sends only pong, close, and short text nudges (≤ 125 bytes, e.g. {"type":"settings_changed"}).
 import crypto from 'node:crypto';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -7,7 +7,7 @@ const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 /**
  * Completes the upgrade on `socket` and calls onText for every text frame.
  * Closes on anything outside that small protocol: binary, fragmented messages, unmasked or oversized frames.
- * Returns { close(code) }, or null if the request was not a WebSocket upgrade.
+ * Returns { close(code), text(str) }, or null if the request was not a WebSocket upgrade.
  */
 export function acceptWebSocket(req, socket, head, { onText, onClose, maxFrame = 4096, idleMs = 60_000 }) {
   const key = req.headers['sec-websocket-key'];
@@ -71,5 +71,5 @@ export function acceptWebSocket(req, socket, head, { onText, onClose, maxFrame =
   socket.on('close', () => { if (!closed) { closed = true; onClose?.(); } });
   socket.on('error', () => socket.destroy());
   parse();
-  return { close };
+  return { close, text: (s) => { if (!closed) send(1, Buffer.from(s)); } };
 }

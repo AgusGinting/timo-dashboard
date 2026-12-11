@@ -666,3 +666,24 @@ test('robot settings: two-way sync (newer side wins), validation, 409, roles, an
   assert.equal((await put({ base_updated_at: saved.updated_at, settings: { dock_below: 30 } })).status, 409);
   assert.equal((await put({ base_updated_at: later, settings: { dock_below: 30 } })).status, 200);
 });
+
+test('robot settings: a save nudges that robot over its live socket ({"type":"settings_changed"}), nobody else', async () => {
+  const admin = await loginAs('admin@x.id');
+  const other = createRobot(db, { mall_id: mallA, name: 'Timo A2' });
+  const [wsA, wsOther] = [await wsOpen(robotA.token), await wsOpen(other.token)];
+  assert.deepEqual([wsA.status, wsOther.status], [101, 101]);
+  const nudge = Buffer.concat([Buffer.from([0x81, 27]), Buffer.from('{"type":"settings_changed"}')]);
+  const save = async (dock) => {
+    const { updated_at } = await get(`/api/robots/${robotA.id}/settings`, admin);
+    const r = await fetch(`${base}/api/robots/${robotA.id}/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json', ...admin }, body: JSON.stringify({ base_updated_at: updated_at, settings: { dock_below: dock } }) });
+    assert.equal(r.status, 200);
+  };
+  await save(35);
+  await until(() => wsA.rx.includes(nudge));
+  await sleep(100);
+  assert.equal(wsOther.rx.length, 0);
+  wsA.sock.destroy(); wsOther.sock.destroy();
+  await sleep(50);
+  await save(40); // robot offline: still saved, nothing to send
+  assert.equal((await (await fetch(`${base}/api/robot/settings`, { headers: robotAuth })).json()).settings.dock_below, 40);
+});
