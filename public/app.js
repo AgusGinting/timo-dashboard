@@ -983,7 +983,7 @@ function settingsStatus(d) {
   if (!d.updated_at) return `${reported} Belum pernah diubah.`;
   return `${reported} Versi terbaru: ${esc(fmt(d.updated_at))}. ${d.applied
     ? '<span class="lane-ok">✓ Sudah diterapkan robot.</span>'
-    : '<b>Menunggu robot menerapkannya</b> (robot memeriksa setiap 1 menit, dan harus online).'}`;
+    : '<b>Menunggu robot menerapkannya</b> (langsung kalau robot online; kalau tidak, begitu robot tersambung lagi).'}`;
 }
 
 function renderSettingsForm() {
@@ -1050,7 +1050,7 @@ $('#drawerBody').addEventListener('submit', async (e) => {
     settingsView.data = data;
     renderSettingsForm();
     $('#settingsStatus').scrollIntoView({ block: 'nearest' });
-    toast('Pengaturan disimpan. Robot menerapkannya dalam 1 menit.');
+    toast('Pengaturan disimpan. Robot menerapkannya dalam beberapa detik.');
   } catch (x) {
     if (settingsView?.id !== id) return;
     if (x.status === 409) { // changed on the robot since the form was opened: show its values
@@ -1187,7 +1187,7 @@ async function saveSpots(spots, done, undo, focus = '[data-spot-add]') {
     spotEdit.drag = null;
     renderMap();
     ($(focus) && !$(focus).disabled ? $(focus) : $('[data-spot-add]'))?.focus();
-    toast(`${done} Robot memperbaruinya dalam 1 menit.`, undo);
+    toast(`${done} Robot memperbaruinya dalam beberapa detik.`, undo);
   } catch (e) {
     if (robotDetail?.id !== id) return;
     spotEdit.drag = null;
@@ -1224,7 +1224,7 @@ $('#drawerBody').addEventListener('click', (e) => {
     $('[data-route-add]')?.focus();
   }
   else if (b.matches('[data-lane-restore]')) { // the undo: switch off and save; the lanes stay stored for next time
-    if (!confirm('Kembalikan jalur asli AlphaMap di robot? Sakelar "Robot wajib lewat jalur" dimatikan dan disimpan, lalu robot berjalan bebas lagi dalam ±1 menit. Lorong yang digambar tetap tersimpan.'
+    if (!confirm('Kembalikan jalur asli AlphaMap di robot? Sakelar "Robot wajib lewat jalur" dimatikan dan disimpan, lalu robot berjalan bebas lagi dalam beberapa detik. Lorong yang digambar tetap tersimpan.'
       + (laneDirty() ? ' Perubahan lain yang belum disimpan ikut tersimpan.' : ''))) return;
     laneChange(() => { laneEdit.enabled = false; });
     saveLanes();
@@ -1468,8 +1468,8 @@ async function saveLanes() {
     Object.assign(laneEdit, { base: lanes.updated_at, past: [] });
     renderMap();
     $('[data-lane-done]')?.focus();
-    toast(enabled && edges.length ? `Jalur disimpan (${edges.length} ruas). Robot menerapkannya dalam 1 menit.`
-      : 'Jalur disimpan tanpa kewajiban. Robot berjalan bebas lagi dan mengembalikan jalur asli AlphaMap dalam ±1 menit.');
+    toast(enabled && edges.length ? `Jalur disimpan (${edges.length} ruas). Robot menerapkannya dalam beberapa detik.`
+      : 'Jalur disimpan tanpa kewajiban. Robot berjalan bebas lagi dan mengembalikan jalur asli AlphaMap dalam beberapa detik.');
   } catch (e) {
     if (robotDetail?.id !== id) return;
     if (e.status === 409) { // changed elsewhere (another manager): show theirs, the draft is dropped
@@ -1505,7 +1505,7 @@ function farSpots(map, l) {
 function laneApplied(map) {
   const a = map.lanes_applied;
   if (!map.lanes?.updated_at && !a) return '';
-  if (!a) return 'Belum pernah diterapkan ke robot. Robot memeriksa jalur baru setiap 1 menit.';
+  if (!a) return 'Belum pernah diterapkan ke robot. Robot mengambil jalur baru begitu disimpan (kalau offline: saat tersambung lagi).';
   const ok = a.data?.ok === true;
   // an undo carries no lanes version, so it never marks the latest lanes as applied
   if (a.data?.restored === true) {
@@ -1555,7 +1555,7 @@ function lanePanel(map, led) {
   return `<section class="lane-panel" aria-labelledby="laneTitle"><h4 id="laneTitle">Jalur perjalanan</h4>
     ${led ? `<label class="check"><input type="checkbox" data-lane-enabled ${l.enabled ? 'checked' : ''}> Robot wajib lewat jalur</label>
       ${l.enabled ? '' : '<p class="muted">Belum dicentang: robot tetap berjalan bebas, jalurnya hanya disimpan. Centang lalu simpan kalau jalurnya sudah siap.</p>'}
-      <p class="muted">Mematikan sakelar atau menghapus semua lorong, lalu menyimpan, membuat robot mengembalikan jalur asli AlphaMap (undo) dalam ±1 menit.</p>
+      <p class="muted">Mematikan sakelar atau menghapus semua lorong, lalu menyimpan, membuat robot mengembalikan jalur asli AlphaMap (undo) dalam beberapa detik.</p>
       ${map.lanes?.enabled && map.lanes.edges.length ? '<p><button type="button" class="small" data-lane-restore>Kembalikan jalur asli robot</button></p>' : ''}`
       : `<p>${l.enabled ? 'Robot wajib lewat jalur ini saat mengantar, berpatroli, dan kembali ke titik tunggu.' : 'Tersimpan, tapi tidak wajib: robot berjalan bebas.'}</p>`}
     <p class="muted">${num(l.nodes.length)} simpang, ${num(l.edges.length)} ruas, total ${meters(total)}.${led ? (laneDirty() ? ' <b>Belum disimpan.</b>' : ' Tersimpan.') : ''}</p>

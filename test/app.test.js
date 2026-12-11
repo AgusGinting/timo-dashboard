@@ -698,6 +698,24 @@ test('map refresh: asks only that robot over its live socket ({"type":"map_reque
   await sleep(50);
 });
 
+test('spots and lanes: a save nudges the robot over its live socket ({"type":"spots_changed"} / "lanes_changed")', async () => {
+  const admin = await loginAs('admin@x.id');
+  const ws = await wsOpen(robotA.token);
+  const frame = (type) => Buffer.concat([Buffer.from([0x81, type.length + 11]), Buffer.from(`{"type":"${type}"}`)]);
+  const cur = await (await fetch(`${base}/api/robot/spots`, { headers: robotAuth })).json();
+  const r = await fetch(`${base}/api/robots/${robotA.id}/spots`, { method: 'PUT', headers: { 'Content-Type': 'application/json', ...admin },
+    body: JSON.stringify({ base_updated_at: cur.updated_at, spots: [] }) }); // earlier tests left spots outside this map
+  assert.equal(r.status, 200, await r.clone().text());
+  await until(() => ws.rx.includes(frame('spots_changed')));
+  const lanes = await (await fetch(`${base}/api/robots/${robotA.id}/map`, { headers: admin })).json();
+  const l = await fetch(`${base}/api/robots/${robotA.id}/lanes`, { method: 'PUT', headers: { 'Content-Type': 'application/json', ...admin },
+    body: JSON.stringify({ base_updated_at: lanes.lanes.updated_at, enabled: false, nodes: [], edges: [] }) });
+  assert.equal(l.status, 200, await l.clone().text());
+  await until(() => ws.rx.includes(frame('lanes_changed')));
+  ws.sock.destroy();
+  await sleep(50);
+});
+
 test('robot settings: a save nudges that robot over its live socket ({"type":"settings_changed"}), nobody else', async () => {
   const admin = await loginAs('admin@x.id');
   const other = createRobot(db, { mall_id: mallA, name: 'Timo A2' });

@@ -677,6 +677,7 @@ export function createApp(db, { retentionDays = 365 } = {}) {
         edges = excluded.edges, routes = excluded.routes, updated_at = excluded.updated_at`)
         .run(robot.id, row.map_name, b.enabled ? 1 : 0, JSON.stringify(nodes), JSON.stringify(edges), routes && JSON.stringify(routes), at);
       broadcast(robot.mall_id, { kind: 'map', robot_id: robot.id });
+      live.get(robot.id)?.text('{"type":"lanes_changed"}'); // robot fetches GET /api/robot/lanes now; offline → its 60 s poll
       return send(res, 200, lanesOf(robot.id));
     }
     // the manager's spot editor sends the whole list; the robot picks it up from GET /api/robot/spots
@@ -706,6 +707,7 @@ export function createApp(db, { retentionDays = 365 } = {}) {
       const at = now();
       db.prepare('UPDATE robot_maps SET spots = ?, spots_updated_at = ? WHERE robot_id = ?').run(JSON.stringify(spots), at, robot.id);
       broadcast(robot.mall_id, { kind: 'map', robot_id: robot.id });
+      live.get(robot.id)?.text('{"type":"spots_changed"}'); // robot fetches GET /api/robot/spots now; offline → its 60 s poll
       return send(res, 200, { updated_at: at, spots });
     }
     // people the robots recognise: managers and admin only. The face vector never leaves the server towards a browser.
