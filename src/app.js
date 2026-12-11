@@ -195,6 +195,12 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     const id = db.prepare('INSERT INTO events (robot_id, mall_id, type, level, message, data, at, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(robot.id, robot.mall_id, type, level, message, JSON.stringify(data), at, received).lastInsertRowid;
     broadcast(robot.mall_id, { kind: 'event', event: eventById(id) });
+    if (type === 'position_ok') { // the robot found itself again: its open "position lost" cards are done
+      for (const { id: lost } of db.prepare("SELECT id FROM events WHERE robot_id = ? AND type = 'position_lost' AND ack_at IS NULL").all(robot.id)) {
+        db.prepare('UPDATE events SET ack_by = ?, ack_at = ? WHERE id = ?').run('Robot (posisi ditemukan)', received, lost);
+        broadcast(robot.mall_id, { kind: 'event', event: eventById(lost) });
+      }
+    }
     if (type === 'person_seen' && typeof data.person_id === 'string'
       && db.prepare('UPDATE people SET last_seen = ?, last_seen_robot = ? WHERE id = ? AND (last_seen IS NULL OR last_seen < ?)')
         .run(at, robot.name, data.person_id, at).changes) broadcast(null, { kind: 'people' });

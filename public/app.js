@@ -19,8 +19,10 @@ const TYPES = {
   lanes_applied: 'Jalur diterapkan',
   test: 'Tes dari aplikasi',
 };
-const URGENT = new Set(['staff_requested', 'emergency_pressed']);
-const URGENT_TITLE = { staff_requested: 'Pengunjung minta petugas', emergency_pressed: 'Tombol darurat robot ditekan' };
+// these need someone at the robot: a big banner and a beep every 10 s until marked handled
+const URGENT = new Set(['staff_requested', 'emergency_pressed', 'dock_failed', 'position_lost']);
+const URGENT_TITLE = { staff_requested: 'Pengunjung minta petugas', emergency_pressed: 'Tombol darurat robot ditekan',
+  dock_failed: 'Robot gagal masuk dock', position_lost: 'Posisi robot di peta hilang' };
 const LEVELS = { info: 'Info', warning: 'Peringatan', alert: 'Darurat' };
 const ROLES = { admin: 'Admin pusat', manager: 'Pengelola mall', staff: 'Petugas' };
 const TRIP_RESULT = { arrived: 'sampai', cancelled: 'dibatalkan', failed: 'gagal' };

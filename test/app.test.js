@@ -74,6 +74,15 @@ test('users only see their own mall; acknowledge records who', async () => {
   assert.equal(form.status, 415);
 });
 
+test('position found again closes the open position-lost card', async () => {
+  await post('/api/robot/events', event('position_lost', 'alert', {}, '2026-12-02T09:20:00Z'), robotAuth);
+  const admin = await loginAs('admin@x.id');
+  const open = async () => (await get('/api/events?alerts=1', admin)).filter((e) => e.type === 'position_lost' && !e.ack_at);
+  assert.equal((await open()).length, 1);
+  await post('/api/robot/events', event('position_ok', 'info', {}, '2026-12-02T09:21:00Z'), robotAuth);
+  assert.equal((await open()).length, 0);
+});
+
 test('statistics use the mall time zone and count unanswered questions', async () => {
   const conv = (question, unknown) => event('conversation', 'info', { question, answer: '...', unknown, channel: 'voice' });
   await post('/api/robot/events', conv('Di mana toilet?', false), robotAuth);
