@@ -1155,6 +1155,23 @@ async function loadMapFromRobot(b) {
   }
 }
 
+/** Lanes from an older map: save an empty, switched-off network, which also ties the lanes to the current map. */
+async function clearOldLanes(b) {
+  if (!confirm(`Hapus jalur yang digambar di peta “${robotDetail.map.lanes.map_name}”? Robot berjalan bebas sampai jalur baru digambar.`)) return;
+  const id = robotDetail.id;
+  b.disabled = true;
+  try {
+    await api(`/api/robots/${id}/lanes`, { method: 'PUT', body: { base_updated_at: robotDetail.map.lanes.updated_at, enabled: false, nodes: [], edges: [], routes: robotDetail.map.lanes.routes } });
+    if (robotDetail?.id !== id) return;
+    robotDetail.map = await api(`/api/robots/${id}/map`);
+    renderMap();
+    toast('Jalur lama dihapus. Klik “Ubah jalur” untuk menggambar di peta ini.');
+  } catch (e) {
+    toast(e.message);
+    b.disabled = false;
+  }
+}
+
 function renderMap() {
   const r = robots.find((x) => x.id === robotDetail?.id);
   if (!r || !$('#robotMap')) return;
@@ -1211,6 +1228,7 @@ $('#drawerBody').addEventListener('click', (e) => {
   const map = robotDetail.map;
   if (b.matches('[data-map-big]')) setMapBig(!mapBig());
   else if (b.matches('[data-map-load]')) loadMapFromRobot(b);
+  else if (b.matches('[data-lane-clear-old]')) clearOldLanes(b);
   else if (b.matches('[data-spot-edit]')) { spotEdit = { robotId: robotDetail.id, form: null, drag: null }; renderMap(); $('[data-spot-add]').focus(); }
   else if (b.matches('[data-lane-edit]')) startLaneEdit();
   else if (b.matches('[data-lane-undo]')) laneUndo();
@@ -1549,11 +1567,17 @@ function lanePanel(map, led) {
   if (!led && !l.edges.length && !map.lanes_applied) return ''; // nothing drawn yet: only the "Ubah jalur" button
   const byId = new Map(l.nodes.map((n) => [n.id, n]));
   const total = l.edges.reduce((sum, e) => sum + laneLength(byId.get(e.from), byId.get(e.to)), 0);
-  const far = farSpots(map, l);
+  // lanes are stored with the map they were drawn on; after a re-scan in AlphaMap they lie on nothing
+  const oldMap = map.lanes?.map_name && map.map_name && map.lanes.map_name !== map.map_name && l.edges.length ? map.lanes.map_name : null;
+  const far = oldMap ? [] : farSpots(map, l);
   const sel = led && laneEdit.sel;
   const selEdge = sel?.edge && l.edges.find((e) => e.id === sel.edge);
   return `<section class="lane-panel" aria-labelledby="laneTitle"><h4 id="laneTitle">Jalur perjalanan</h4>
-    ${led ? `<label class="check"><input type="checkbox" data-lane-enabled ${l.enabled ? 'checked' : ''}> Robot wajib lewat jalur</label>
+    ${oldMap ? `<div class="lane-warn" role="alert"><b>Jalur ini digambar di peta lain (“${esc(oldMap)}”).</b>
+      Robot sekarang memakai peta “${esc(map.map_name)}”, jadi jalurnya tidak tergambar di sini dan tidak dipakai robot.
+      Hapus jalur lama, lalu gambar ulang di peta ini.
+      <p><button type="button" class="small" data-lane-clear-old>Hapus jalur lama</button></p></div>` : ''}
+    ${led ?`<label class="check"><input type="checkbox" data-lane-enabled ${l.enabled ? 'checked' : ''}> Robot wajib lewat jalur</label>
       ${l.enabled ? '' : '<p class="muted">Belum dicentang: robot tetap berjalan bebas, jalurnya hanya disimpan. Centang lalu simpan kalau jalurnya sudah siap.</p>'}
       <p class="muted">Mematikan sakelar atau menghapus semua lorong, lalu menyimpan, membuat robot mengembalikan jalur asli AlphaMap (undo) dalam beberapa detik.</p>
       ${map.lanes?.enabled && map.lanes.edges.length ? '<p><button type="button" class="small" data-lane-restore>Kembalikan jalur asli robot</button></p>' : ''}`
