@@ -675,6 +675,12 @@ test('robot settings: two-way sync (newer side wins), validation, 409, roles, an
   assert.equal((await robotGet()).updated_at, later);
   assert.equal((await put({ base_updated_at: saved.updated_at, settings: { dock_below: 30 } })).status, 409);
   assert.equal((await put({ base_updated_at: later, settings: { dock_below: 30 } })).status, 200);
+
+  // an updated robot app reports a new key while our copy is newer: the key is added, our values stay
+  await beat({ ...robotSettings, dock_below: 15, christmas_always: true }, '2020-01-01T00:00:00Z');
+  v = await view();
+  assert.equal(v.settings.christmas_always, true);
+  assert.equal(v.settings.dock_below, 30);
 });
 
 test('map refresh: asks only that robot over its live socket ({"type":"map_requested"}); 409 when offline', async () => {

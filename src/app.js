@@ -341,7 +341,11 @@ export function createApp(db, { retentionDays = 365 } = {}) {
         robot_updated_at = excluded.robot_updated_at, reported_at = excluded.reported_at`)
         .run(robot.id, JSON.stringify(RobotSettings.pick(settings)), stamp, stamp, now());
     } else {
-      db.prepare('UPDATE robot_settings SET robot_updated_at = ?, reported_at = ? WHERE robot_id = ?').run(stamp, now(), robot.id);
+      // a newer robot app reports a key our copy never had: take it, or its form field never shows
+      const ours = JSON.parse(db.prepare('SELECT settings FROM robot_settings WHERE robot_id = ?').get(robot.id).settings);
+      const added = Object.entries(RobotSettings.pick(settings)).filter(([k]) => !(k in ours));
+      db.prepare('UPDATE robot_settings SET settings = ?, robot_updated_at = ?, reported_at = ? WHERE robot_id = ?')
+        .run(JSON.stringify({ ...ours, ...Object.fromEntries(added) }), stamp, now(), robot.id);
     }
   }
 

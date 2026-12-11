@@ -34,6 +34,7 @@ globalThis.RobotSettings = (() => {
     music_when_idle: { type: 'bool', group: 'music', label: 'Putar lagu saat diam menunggu' },
     music_volume: { type: 'num', min: 0, max: 100, group: 'music', label: 'Volume lagu (%)' },
     christmas_on_patrol: { type: 'bool', group: 'music', label: 'Hiasan Natal dan salju saat patroli' },
+    christmas_always: { type: 'bool', group: 'music', label: 'Mode Natal: hiasan dan salju selalu tampil', hint: 'Juga saat tidak patroli. Hilang sebentar saat robot bercakap.' },
     debug_mode: { type: 'bool', group: 'other', label: 'Mode debug: log di layar utama' },
   };
   const GROUPS = { ai: 'AI', listen: 'Mendengar', mic: 'Ambang suara', face: 'Wajah dan kepala', battery: 'Baterai', nav: 'Navigasi', music: 'Musik dan hiasan', other: 'Lainnya' };
