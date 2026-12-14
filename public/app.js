@@ -1412,13 +1412,21 @@ function updateMapMarks(r, map) {
       marks += `<circle class="draft" cx="${p.px}" cy="${p.py}" r="${u * 1.2}" stroke-width="${u / 3}" stroke-dasharray="${u / 1.5} ${u / 2.5}"/>`;
     }
   }
+  // the dock: where the robot stands while charging (robot app 0.25.4+); the tick points the way the robot faces there
+  const dp = map.dock && mapToPixel(map, map.dock.x, map.dock.y);
+  if (dp && inside(dp)) {
+    const s = u * 1.1;
+    marks += `<g class="dock"><rect x="${dp.px - s}" y="${dp.py - s}" width="${s * 2}" height="${s * 2}" rx="${u / 3}" stroke-width="${u / 4}"/>`
+      + `<line x1="${dp.px}" y1="${dp.py}" x2="${(dp.px + Math.cos(map.dock.yaw) * s * 2).toFixed(1)}" y2="${(dp.py - Math.sin(map.dock.yaw) * s * 2).toFixed(1)}" stroke-width="${u / 3}"/>`
+      + `<title>Dock: posisi robot saat mengisi daya</title></g>`;
+  }
   $('#mapMarks').innerHTML = marks + lanes.over;
   const tracksNote = map.board_tracks?.length ? ' Abu-abu putus-putus: jalur bawaan papan navigasi (hanya dilihat).' : '';
   note.textContent = (ed
     ? (spotEdit.form ? 'Lingkaran putus-putus: posisi titik yang sedang diisi. Klik atau ketuk peta untuk memindahkannya.'
       : 'Klik atau ketuk peta untuk menambah titik di sana. Seret pin untuk memindahkannya, klik pin untuk mengubah nama atau keterangannya.')
     : editingLanes(r, map) ? 'Klik tempat kosong untuk menambah simpang; kalau ada simpang terpilih, lorong langsung tersambung ke sana. Klik simpang lalu simpang lain untuk menyambungnya. Seret simpang untuk memindahkannya. Esc melepas pilihan.'
-      : `Pin biru: lokasi tersimpan, bintang: titik tunggu. ${route.length > 1 ? 'Nomor dan garis putus-putus biru: urutan patroli.' : ''}${laneView(map).edges.length ? ' Garis hijau: jalur perjalanan.' : ''}`) + tracksNote;
+      : `Pin biru: lokasi tersimpan, bintang: titik tunggu.${dp && inside(dp) ? ' Kotak hijau: dock (posisi robot saat mengisi).' : ''} ${route.length > 1 ? 'Nomor dan garis putus-putus biru: urutan patroli.' : ''}${laneView(map).edges.length ? ' Garis hijau: jalur perjalanan.' : ''}`) + tracksNote;
   placeRobot(r, map);
 }
 

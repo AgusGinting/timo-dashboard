@@ -253,6 +253,9 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     const resolution = b.resolution == null ? null : finite(b.resolution) && b.resolution > 0 ? b.resolution : fail(400, 'resolution tidak valid');
     const o = b.origin;
     const origin = o == null ? null : finite(o.x) && finite(o.y) ? { x: o.x, y: o.y, yaw: finite(o.yaw) ? o.yaw : 0 } : fail(400, 'origin tidak valid');
+    // where the robot stands while charging (v0.25.4); a bad one is dropped like a bad track, not a refused map
+    const d = b.dock;
+    const dock = d && finite(d.x) && finite(d.y) ? { x: d.x, y: d.y, yaw: finite(d.yaw) ? d.yaw : 0 } : null;
     if (!Array.isArray(b.spots ?? []) || (b.spots ?? []).length > 500) fail(400, 'spots harus daftar (paling banyak 500)');
     const spots = (b.spots ?? []).map((s) => {
       if (!s || typeof s.name !== 'string' || !s.name.trim() || !finite(s.x) || !finite(s.y)) fail(400, 'Setiap spot butuh name, x, dan y');
@@ -273,13 +276,13 @@ export function createApp(db, { retentionDays = 365 } = {}) {
     const robotWins = !cur || stamp === null || !cur.spots_updated_at || stamp > Date.parse(cur.spots_updated_at);
     const received = now();
     const t = Date.parse(b.at);
-    db.prepare(`INSERT INTO robot_maps (robot_id, map_name, image, width, height, resolution, origin, spots, spots_updated_at, board_tracks, at, received_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (robot_id) DO UPDATE SET map_name = excluded.map_name, image = excluded.image,
+    db.prepare(`INSERT INTO robot_maps (robot_id, map_name, image, width, height, resolution, origin, spots, spots_updated_at, board_tracks, dock, at, received_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (robot_id) DO UPDATE SET map_name = excluded.map_name, image = excluded.image,
       width = excluded.width, height = excluded.height, resolution = excluded.resolution, origin = excluded.origin, spots = excluded.spots,
-      spots_updated_at = excluded.spots_updated_at, board_tracks = excluded.board_tracks, at = excluded.at, received_at = excluded.received_at`)
+      spots_updated_at = excluded.spots_updated_at, board_tracks = excluded.board_tracks, dock = excluded.dock, at = excluded.at, received_at = excluded.received_at`)
       .run(robot.id, typeof b.map_name === 'string' ? b.map_name.slice(0, 100) : null, png, width, height, resolution, origin && JSON.stringify(origin),
         robotWins ? JSON.stringify(spots) : cur.spots, robotWins ? (stamp === null ? null : new Date(stamp).toISOString()) : cur.spots_updated_at,
-        boardTracks && JSON.stringify(boardTracks), Number.isNaN(t) ? received : new Date(t).toISOString(), received);
+        boardTracks && JSON.stringify(boardTracks), dock && JSON.stringify(dock), Number.isNaN(t) ? received : new Date(t).toISOString(), received);
     db.prepare('UPDATE robots SET last_seen = ? WHERE id = ?').run(received, robot.id);
     broadcast(robot.mall_id, { kind: 'map', robot_id: robot.id });
     send(res, 200, { ok: true });
@@ -637,12 +640,12 @@ export function createApp(db, { retentionDays = 365 } = {}) {
         res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff' });
         return res.end(row.image);
       }
-      const row = db.prepare('SELECT map_name, width, height, resolution, origin, spots, spots_updated_at, board_tracks, at, received_at FROM robot_maps WHERE robot_id = ?')
+      const row = db.prepare('SELECT map_name, width, height, resolution, origin, spots, spots_updated_at, board_tracks, dock, at, received_at FROM robot_maps WHERE robot_id = ?')
         .get(robot.id) ?? fail(404, 'Robot belum mengirim peta');
       const pose = poses.get(robot.id);
       const applied = db.prepare("SELECT at, level, message, data FROM events WHERE robot_id = ? AND type = 'lanes_applied' ORDER BY id DESC LIMIT 1").get(robot.id);
       return send(res, 200, { ...row, origin: row.origin ? JSON.parse(row.origin) : null, spots: readSpots(row.spots), pose: pose ? poseOut(pose) : null,
-        board_tracks: row.board_tracks ? JSON.parse(row.board_tracks) : null, lanes: lanesOf(robot.id),
+        board_tracks: row.board_tracks ? JSON.parse(row.board_tracks) : null, dock: row.dock ? JSON.parse(row.dock) : null, lanes: lanesOf(robot.id),
         lanes_applied: applied ? { ...applied, data: JSON.parse(applied.data) } : null });
     }
     // robot settings form (managers and admin): our copy, when the robot last reported, and whether it has applied our version

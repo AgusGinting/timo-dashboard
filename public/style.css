@@ -962,3 +962,5 @@ kbd { font: inherit; font-size: .85em; font-weight: 600; border: 1px solid var(-
 .route-rows li { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .route-rows select { flex: 1 1 8rem; min-width: 0; }
 .lane-routes > button { justify-self: start; }
+.map-view .dock rect { fill: #1e9e5a; stroke: #fff; }
+.map-view .dock line { stroke: #fff; stroke-linecap: round; }

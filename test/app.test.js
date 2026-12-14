@@ -531,7 +531,7 @@ test('lanes: robot GET, editor PUT with validation and 409, board_tracks from th
   const put = (body, who = admin) => fetch(`${base}/api/robots/${robotA.id}/lanes`, { method: 'PUT', headers: { 'Content-Type': 'application/json', ...who }, body: JSON.stringify(body) });
   // 64 × 48 px at 0.1 m: x from -3 to 3.4 m, y from -2 to 2.8 m
   const tracks = [{ id: 1, type: 0, start: { x: -1, y: 0 }, end: { x: 2, y: 0 } }, { id: 2, start: { x: 'x' }, end: {} }];
-  assert.equal((await post('/api/robot/map', map({ resolution: 0.1, origin: { x: -3, y: -2, yaw: 0 }, board_tracks: tracks }), robotAuth)).status, 200);
+  assert.equal((await post('/api/robot/map', map({ resolution: 0.1, origin: { x: -3, y: -2, yaw: 0 }, board_tracks: tracks, dock: { x: 0.1, y: 0, yaw: 0.02 } }), robotAuth)).status, 200);
 
   assert.equal((await robotGet()).status, 200);
   assert.deepEqual(await (await robotGet()).json(), { map_name: 'lantai1', updated_at: null, enabled: false, nodes: [], edges: [], routes: null });
@@ -539,6 +539,7 @@ test('lanes: robot GET, editor PUT with validation and 409, board_tracks from th
 
   let m = await get(`/api/robots/${robotA.id}/map`, admin);
   assert.deepEqual(m.board_tracks, [tracks[0]]); // the malformed one is dropped, the map is still taken
+  assert.deepEqual(m.dock, { x: 0.1, y: 0, yaw: 0.02 });
   assert.equal(m.lanes.updated_at, null);
   assert.equal(m.lanes_applied, null);
 
@@ -579,6 +580,7 @@ test('lanes: robot GET, editor PUT with validation and 409, board_tracks from th
   assert.equal((await post('/api/robot/map', map({ resolution: 0.1, origin: { x: -3, y: -2, yaw: 0 } }), robotAuth)).status, 200);
   m = await get(`/api/robots/${robotA.id}/map`, admin);
   assert.equal(m.board_tracks, null);
+  assert.equal(m.dock, null); // older app: no dock
   assert.deepEqual(m.lanes.nodes, nodes);
 
   await post('/api/robot/events', { ...event('lanes_applied', 'warning', { updated_at: saved.updated_at, ok: false, segments: 0, map_name: 'lantai1' }, '2026-12-09T05:00:00Z'),

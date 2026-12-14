@@ -147,6 +147,10 @@ export function openDb(path) {
   if (!db.prepare("SELECT 1 FROM pragma_table_info('robot_lanes') WHERE name = 'routes'").get()) {
     db.exec('ALTER TABLE robot_lanes ADD COLUMN routes TEXT');
   }
+  // added in v0.25.4: where the robot stands while charging, JSON {x, y, yaw} or null (older app)
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('robot_maps') WHERE name = 'dock'").get()) {
+    db.exec('ALTER TABLE robot_maps ADD COLUMN dock TEXT');
+  }
   return db;
 }
 
