@@ -322,6 +322,21 @@ test('spot order (= patrol route) survives robot upload → GET and dashboard PU
   assert.deepEqual(names((await get(`/api/robots/${robotA.id}/map`, admin)).spots), ['Musala', 'Zebra', 'Apotek']);
 });
 
+test('patrol choice per spot: robots without it mean all, a dashboard untick reaches the robot', async () => {
+  const admin = await loginAs('admin@x.id');
+  const calibrated = { image_png_base64: fakePng(100, 80, 'D'), resolution: 0.05, origin: { x: -1, y: -2, yaw: 0 } };
+  const spot = (name, x, extra = {}) => ({ name, x, y: 0, rotation: 0, home: false, note: '', ...extra });
+  await post('/api/robot/map', map({ ...calibrated, spots_updated_at: new Date(Date.now() + 1000).toISOString(), // newer than earlier tests' edits
+    spots: [spot('A', 1), spot('B', 2, { patrol: false })] }), robotAuth); // A: an older robot app sends no patrol
+  const fromRobot = await (await fetch(`${base}/api/robot/spots`, { headers: robotAuth })).json();
+  assert.deepEqual(fromRobot.spots.map((s) => s.patrol), [true, false]);
+  const r = await fetch(`${base}/api/robots/${robotA.id}/spots`, { method: 'PUT', headers: { 'Content-Type': 'application/json', ...admin },
+    body: JSON.stringify({ base_updated_at: fromRobot.updated_at, spots: [{ ...fromRobot.spots[0], patrol: false }, { ...fromRobot.spots[1], patrol: true }] }) });
+  assert.equal(r.status, 200);
+  const after = await (await fetch(`${base}/api/robot/spots`, { headers: robotAuth })).json();
+  assert.deepEqual(after.spots.map((s) => s.patrol), [false, true]);
+});
+
 test('patrol warnings count as alerts, patrol info does not', async () => {
   const admin = await loginAs('admin@x.id');
   await post('/api/robot/events', { ...event('patrol', 'info'), message: 'Patroli dimulai: A → B' }, robotAuth);

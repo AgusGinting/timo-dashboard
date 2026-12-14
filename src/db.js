@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS robot_maps (
   height INTEGER NOT NULL,
   resolution REAL,       -- meters per pixel; null until the robot can report it
   origin TEXT,           -- JSON {x, y, yaw} in meters, or null
-  spots TEXT NOT NULL,   -- JSON [{name, x, y, rotation, home}]
+  spots TEXT NOT NULL,   -- JSON [{name, x, y, rotation, home, note, patrol}]
   at TEXT NOT NULL,
   received_at TEXT NOT NULL
 );

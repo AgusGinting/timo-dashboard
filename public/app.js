@@ -1092,19 +1092,84 @@ let spotEdit = null; // the manager's point editor: { robotId, form: null | { i 
 const editingSpots = (r, map) => spotEdit?.robotId === r.id && canEditSpots(map);
 const mm = (v) => Math.round(v * 1000) / 1000; // positions from a click are kept to the millimeter
 
+// ---------- 3D view: the floor plan tilted in CSS perspective, walls (dark cells) stacked up, pins standing upright ----------
+// Pure CSS 3D, no library. Clicking a pin ticks it in or out of the patrol; editing points or lanes switches back to flat.
+const VIEW3D = { rot: -20, tilt: 50, zoom: 1, px: 0, py: 0 };
+const WALL_LAYERS = 8;
+let view3d = localStorage.getItem('timo-map3d') ? { ...VIEW3D } : null;
+let drag3d = null;
+let justDragged = false; // the click that ends a drag must not tick a pin
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const view3dStyle = () => `--rot:${view3d.rot}deg;--tilt:${view3d.tilt}deg;--zoom:${view3d.zoom};--px:${view3d.px}px;--py:${view3d.py}px`;
+const apply3d = () => { const f = $('#robotMap .map3d'); if (f) f.style.cssText = view3dStyle(); };
+function step3d(what, by) {
+  if (what === 'reset') Object.assign(view3d, VIEW3D);
+  else if (what === 'rot') view3d.rot += by;
+  else if (what === 'tilt') view3d.tilt = clamp(view3d.tilt + by, 0, 75);
+  else view3d.zoom = clamp(view3d.zoom * by, 0.5, 4);
+  apply3d();
+}
+const wallCache = new Map(); // map image URL → promise of a PNG with only its walls (occupied cells are black, see NavBoard.cellColor)
+function wallsOf(src) {
+  if (!wallCache.has(src)) wallCache.set(src, (async () => {
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    const c = Object.assign(document.createElement('canvas'), { width: img.naturalWidth, height: img.naturalHeight });
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height);
+    for (let i = 0; i < d.data.length; i += 4) d.data.set(d.data[i] < 70 && d.data[i + 1] < 70 && d.data[i + 2] < 70 ? [58, 70, 92, 255] : [0, 0, 0, 0], i);
+    g.putImageData(d, 0, 0);
+    return c.toDataURL();
+  })());
+  return wallCache.get(src);
+}
+/** Upright pins in the 3D view; for managers each is a toggle button: in the patrol or not. */
+const pins3d = (map, manage) => `<div class="pins3d">${map.spots.map((s, i) => {
+  const p = MapMath.mapToPixel(map, s.x, s.y);
+  if (!MapMath.inside(map, p)) return '';
+  const style = `left:${(p.px / map.width * 100).toFixed(3)}%;top:${(p.py / map.height * 100).toFixed(3)}%`;
+  const cls = `pin3d${s.patrol ? ' on' : ''}${s.home ? ' home' : ''}`;
+  const body = `<span class="pin3d-name">${esc(s.name)}</span><span class="pin3d-head" aria-hidden="true">${s.home ? '★' : i + 1}</span>`;
+  const label = `${i + 1}. ${s.name}${s.home ? ' (titik tunggu)' : ''}`;
+  return manage
+    ? `<button type="button" class="${cls}" style="${style}" data-pin3d="${i}" aria-pressed="${s.patrol}" aria-label="${esc(label)}: ikut patroli"
+        title="Klik untuk ${s.patrol ? 'mengeluarkan dari' : 'memasukkan ke'} patroli">${body}</button>`
+    : `<span class="${cls}" style="${style}" title="${esc(label)}${s.patrol ? ', ikut patroli' : ''}">${body}</span>`;
+}).join('')}</div>`;
+
+/** Ticks spots in or out of the patrol (list checkbox, 3D pin, all/none) and saves, with undo. */
+function setPatrol(idx, on, focus) {
+  const before = robotDetail.map.spots;
+  const list = before.map((s, i) => (idx.includes(i) ? { ...s, patrol: on } : s));
+  if (list.every((s, i) => s.patrol === before[i].patrol)) return;
+  const done = idx.length === 1 ? `“${before[idx[0]].name}” ${on ? 'ikut' : 'tidak ikut'} patroli.` : on ? 'Semua titik ikut patroli.' : 'Tidak ada titik yang ikut patroli.';
+  saveSpots(list, done, { label: 'Urungkan', run: () => saveSpots(before, 'Pilihan patroli dikembalikan.') }, focus);
+}
+
 function mapSection(r, map) {
   if (!map) return `<h3>Peta</h3><p class="empty">Robot belum mengirim peta. Peta dikirim aplikasi robot (versi 0.5.0 ke atas) saat tersambung ke robot.</p>
     <div class="map-tools"><button class="small" data-map-load>Muat peta dari robot</button></div>`;
   const src = `/api/robots/${r.id}/map.png?v=${encodeURIComponent(map.at)}`;
   const ed = editingSpots(r, map);
   const f = ed && spotEdit.form;
-  // the list order is the patrol route: the robot visits the spots in this order, then starts again at 1
+  // the list order is the patrol route: the robot visits the ticked spots in this order, then starts again
   const n = map.spots.length;
-  const spots = n ? `<p class="muted route-note">Saat patroli, robot mendatangi titik sesuai nomor ini, lalu kembali ke titik 1.</p>
-    <ol class="spot-list${ed ? ' editing' : ''}">${map.spots.map((s, i) => `<li data-i="${i}">
+  const np = map.spots.filter((s) => s.patrol).length;
+  const manage = canEditSpots(map);
+  const patrolBox = (s, i) => (manage
+    ? `<label class="patrol-check"><input type="checkbox" data-spot-patrol="${i}" ${s.patrol ? 'checked' : ''}> Patroli</label>`
+    : s.patrol ? '<span class="tag">patroli</span>' : '');
+  const spots = n ? `<p class="muted route-note">Saat patroli, robot mendatangi titik yang dicentang (${np} dari ${n}) sesuai nomor ini, lalu kembali ke yang pertama.
+      Robot memakai pilihan baru mulai titik berikutnya.${np < 2 ? ' <b>Centang minimal 2 titik agar patroli bisa dimulai.</b>' : ''}</p>
+    ${manage ? `<div class="map-tools"><button class="small" data-patrol-all="1" ${np === n ? 'disabled' : ''}>Semua ikut patroli</button>
+      <button class="small" data-patrol-all="0" ${np === 0 ? 'disabled' : ''}>Kosongkan patroli</button></div>` : ''}
+    <ol class="spot-list${ed ? ' editing' : ''}">${map.spots.map((s, i) => `<li data-i="${i}" class="${s.patrol ? '' : 'no-patrol'}">
       ${ed ? '<span class="drag-handle" aria-hidden="true" title="Seret untuk mengubah urutan">⠿</span>' : ''}<span class="spot-no" aria-hidden="true">${i + 1}</span>
       <span class="spot-name">${s.home ? '<span aria-hidden="true">★</span> ' : ''}${esc(s.name)}${s.home ? '<span class="tag">titik tunggu</span>' : ''}
         ${s.note ? `<small class="muted spot-note">${esc(s.note)}</small>` : ''}</span>
+      ${patrolBox(s, i)}
       ${ed ? `<span class="spot-actions">
           <button class="small" data-spot-move="${i}" data-by="-1" aria-label="Naikkan ${esc(s.name)} ke urutan ${i}" ${i === 0 ? 'disabled' : ''}>Naik</button>
           <button class="small" data-spot-move="${i}" data-by="1" aria-label="Turunkan ${esc(s.name)} ke urutan ${i + 2}" ${i === n - 1 ? 'disabled' : ''}>Turun</button>
@@ -1114,10 +1179,20 @@ function mapSection(r, map) {
     : '<p class="empty">Belum ada titik lokasi di peta ini.</p>';
   const big = mapBig();
   const led = editingLanes(r, map);
+  const v3 = view3d && !ed && !led && calibrated(map); // editing points or lanes needs the flat map (clicks → meters)
   const tools = `<div class="map-tools"><button class="small" data-map-big aria-label="${big ? 'Kecilkan peta, kembali ke panel robot' : 'Perbesar peta ke layar penuh'}">${big ? 'Kecilkan peta' : 'Perbesar peta'}</button>
+    ${ed || led || !calibrated(map) ? '' : `<button class="small" data-map-3d aria-pressed="${!!view3d}">Tampilan 3D</button>`}
     ${ed || led ? '' : '<button class="small" data-map-load title="Robot mengirim peta yang sedang dipakainya sekarang">Muat ulang dari robot</button>'}
     ${!canEditSpots(map) ? '' : ed ?'<button class="small" data-spot-add>Tambah titik</button><button class="small" data-spot-done>Selesai mengubah</button>'
-      : led ? laneTools() : '<button class="small" data-spot-edit>Ubah titik lokasi</button><button class="small" data-lane-edit>Ubah jalur</button>'}</div>`;
+      : led ? laneTools() : '<button class="small" data-spot-edit>Ubah titik lokasi</button><button class="small" data-lane-edit>Ubah jalur</button>'}</div>
+    ${v3 ? `<div class="map-tools" role="group" aria-label="Kendali peta 3D">
+      <button class="small" data-v3="rot" data-by="-45" aria-label="Putar peta ke kiri">⟲ Putar</button>
+      <button class="small" data-v3="rot" data-by="45" aria-label="Putar peta ke kanan">Putar ⟳</button>
+      <button class="small" data-v3="tilt" data-by="15">Lebih miring</button>
+      <button class="small" data-v3="tilt" data-by="-15">Lebih tegak</button>
+      <button class="small" data-v3="zoom" data-by="1.25" aria-label="Perbesar">＋</button>
+      <button class="small" data-v3="zoom" data-by="0.8" aria-label="Perkecil">－</button>
+      <button class="small" data-v3="reset">Atur ulang</button></div>` : ''}`;
   const img = `<img id="mapImg" src="${src}" width="${map.width}" height="${map.height}" alt="${esc(`Peta ${map.map_name || ''} dari ${r.name}`)}">
     <svg id="mapMarks" ${ed || led ? 'class="editable"' : ''} viewBox="0 0 ${map.width} ${map.height}" preserveAspectRatio="none" aria-hidden="true"></svg>
     ${calibrated(map) ? `<svg class="robot-layer" viewBox="0 0 ${map.width} ${map.height}" preserveAspectRatio="none" aria-hidden="true">${robotMarkerSvg(map)}</svg>` : ''}`;
@@ -1138,7 +1213,9 @@ function mapSection(r, map) {
   return `<div class="map-side map-head"><h3>Peta${map.map_name ? ` “${esc(map.map_name)}”` : ''}</h3>
     <p class="muted map-meta">Dikirim robot ${esc(ago(map.at))}. Gambar ${num(map.width)} × ${num(map.height)} piksel.</p>${tools}</div>
     <figure class="map-view" style="--ar: ${map.width / map.height}">
-      <div class="map-stage">${ed || led ? `<div class="map-frame">${img}</div>` : `<a class="map-frame" href="${src}" target="_blank" rel="noopener" title="Buka peta ukuran penuh">${img}</a>`}</div>
+      <div class="map-stage${v3 ? ' stage3d' : ''}">${v3 ? `<div class="map-frame map3d" style="${view3dStyle()}">${img}
+          <div class="walls" aria-hidden="true">${Array.from({ length: WALL_LAYERS }, (_, k) => `<img alt="" style="transform: translateZ(${(k + 1) * 1.5}px)">`).join('')}</div>${pins3d(map, manage)}</div>`
+        : ed || led ? `<div class="map-frame">${img}</div>` : `<a class="map-frame" href="${src}" target="_blank" rel="noopener" title="Buka peta ukuran penuh">${img}</a>`}</div>
       <figcaption>${calibrated(map) ? '<span id="robotWhere" class="robot-where"></span>' : ''}<span id="mapNote" class="muted"></span></figcaption>
     </figure>
     <div class="map-side map-rest">${form}${calibrated(map) ? lanePanel(map, led) : ''}<h4 class="spot-head">Titik lokasi dan urutan patroli (${n})</h4>${spots}</div>`;
@@ -1180,6 +1257,8 @@ function renderMap() {
   storePose(r.id, robotDetail.map?.pose);
   $('#robotMap').innerHTML = mapSection(r, robotDetail.map);
   if (robotDetail.map) updateMapMarks(r, robotDetail.map);
+  const walls = document.querySelectorAll('#robotMap .walls img');
+  if (walls.length) wallsOf($('#mapImg').src).then((url) => walls.forEach((w) => { w.src = url; }), () => {}); // flat floor if it fails
 }
 
 function openSpotForm(i, at) {
@@ -1202,17 +1281,16 @@ async function saveSpots(spots, done, undo, focus = '[data-spot-add]') {
     const res = await api(`/api/robots/${id}/spots`, { method: 'PUT', body: { base_updated_at: robotDetail.map.spots_updated_at, spots } });
     if (robotDetail?.id !== id) return;
     Object.assign(robotDetail.map, { spots: res.spots, spots_updated_at: res.updated_at });
-    spotEdit.form = null;
-    spotEdit.drag = null;
+    if (spotEdit) Object.assign(spotEdit, { form: null, drag: null }); // null: a patrol tick, outside the point editor
     renderMap();
     ($(focus) && !$(focus).disabled ? $(focus) : $('[data-spot-add]'))?.focus();
     toast(`${done} Robot memperbaruinya dalam beberapa detik.`, undo);
   } catch (e) {
     if (robotDetail?.id !== id) return;
-    spotEdit.drag = null;
+    if (spotEdit) spotEdit.drag = null;
     if (e.status === 409) { // someone else (or the robot) changed the spots first: show theirs
       robotDetail.map = await api(`/api/robots/${id}/map`);
-      spotEdit.form = null;
+      if (spotEdit) spotEdit.form = null;
       renderMap();
       toast(e.message);
     } else if ($('#spotError')) $('#spotError').textContent = e.message;
@@ -1229,6 +1307,15 @@ $('#drawerBody').addEventListener('click', (e) => {
   if (!b || !robotDetail) return;
   const map = robotDetail.map;
   if (b.matches('[data-map-big]')) setMapBig(!mapBig());
+  else if (b.matches('[data-map-3d]')) {
+    view3d = view3d ? null : { ...VIEW3D };
+    if (view3d) localStorage.setItem('timo-map3d', '1'); else localStorage.removeItem('timo-map3d');
+    renderMap();
+    $('[data-map-3d]')?.focus();
+  }
+  else if (b.matches('[data-v3]')) step3d(b.dataset.v3, Number(b.dataset.by));
+  else if (b.matches('[data-pin3d]')) { if (!justDragged) setPatrol([Number(b.dataset.pin3d)], b.getAttribute('aria-pressed') !== 'true', `[data-pin3d="${b.dataset.pin3d}"]`); }
+  else if (b.matches('[data-patrol-all]')) setPatrol(map.spots.map((_, i) => i), b.dataset.patrolAll === '1', '[data-spot-patrol="0"]');
   else if (b.matches('[data-map-load]')) loadMapFromRobot(b);
   else if (b.matches('[data-lane-clear-old]')) clearOldLanes(b);
   else if (b.matches('[data-spot-edit]')) { spotEdit = { robotId: robotDetail.id, form: null, drag: null }; renderMap(); $('[data-spot-add]').focus(); }
@@ -1331,6 +1418,41 @@ $('#drawerBody').addEventListener('pointerup', (e) => {
 });
 $('#drawerBody').addEventListener('pointercancel', () => { if (spotEdit?.drag) { spotEdit.drag = null; redrawMarks(); } });
 
+$('#drawerBody').addEventListener('change', (e) => {
+  const c = e.target.closest?.('[data-spot-patrol]');
+  if (c && robotDetail?.map) setPatrol([Number(c.dataset.spotPatrol)], c.checked, `[data-spot-patrol="${c.dataset.spotPatrol}"]`);
+});
+
+// 3D view: drag = turn and tilt, Shift + drag or right-drag = move, wheel = zoom
+$('#drawerBody').addEventListener('pointerdown', (e) => {
+  if (!view3d || !e.target.closest?.('.stage3d')) return;
+  drag3d = { x: e.clientX, y: e.clientY, moved: false, pan: e.shiftKey || e.button === 2 };
+});
+document.addEventListener('pointermove', (e) => {
+  const d = drag3d;
+  if (!d) return;
+  const dx = e.clientX - d.x;
+  const dy = e.clientY - d.y;
+  if (!d.moved && Math.hypot(dx, dy) < 5) return;
+  Object.assign(d, { moved: true, x: e.clientX, y: e.clientY });
+  if (d.pan) { view3d.px += dx; view3d.py += dy; }
+  else { view3d.rot += dx * 0.4; view3d.tilt = clamp(view3d.tilt - dy * 0.3, 0, 75); }
+  apply3d();
+});
+const endDrag3d = () => {
+  if (drag3d?.moved) { justDragged = true; setTimeout(() => { justDragged = false; }); } // cleared after the click that follows
+  drag3d = null;
+};
+document.addEventListener('pointerup', endDrag3d);
+document.addEventListener('pointercancel', endDrag3d);
+$('#drawerBody').addEventListener('contextmenu', (e) => { if (view3d && e.target.closest?.('.stage3d')) e.preventDefault(); });
+$('#drawerBody').addEventListener('wheel', (e) => {
+  if (!view3d || !e.target.closest?.('.stage3d')) return;
+  e.preventDefault();
+  view3d.zoom = clamp(view3d.zoom * Math.exp(-e.deltaY * 0.0015), 0.5, 4);
+  apply3d();
+}, { passive: false });
+
 /** Moves one spot in the patrol order and saves (with undo). */
 function reorderSpots(from, to, focus) {
   const before = robotDetail.map.spots;
@@ -1390,18 +1512,20 @@ function updateMapMarks(r, map) {
     return `${(cx + rr * Math.cos(a)).toFixed(1)},${(cy + rr * Math.sin(a)).toFixed(1)}`;
   }).join(' ');
   const at = map.spots.map((s, i) => (ed && spotEdit.drag?.i === i && spotEdit.drag.p) || mapToPixel(map, s.x, s.y));
-  // the patrol route: through the spots in list order, back to the first
-  const route = at.filter(inside);
+  const v3 = !!$('#robotMap .map3d'); // pins stand up as HTML there (pins3d), the floor keeps route, lanes and dock
+  // the patrol route: through the ticked spots in list order, back to the first
+  const route = at.filter((p, i) => map.spots[i].patrol && inside(p));
   const lanes = laneMarks(r, map, u); // under the pins; while drawing lanes, their nodes go on top so they can be grabbed
   let marks = lanes.under + (route.length > 1
     ? `<polygon class="route" points="${route.map((p) => `${p.px.toFixed(1)},${p.py.toFixed(1)}`).join(' ')}" stroke-width="${u / 5}" stroke-dasharray="${u / 1.2} ${u / 2}"/>` : '');
   marks += map.spots.map((s, i) => {
-    if (ed && spotEdit.form?.i === i) return ''; // drawn as the draft below
+    if (v3 || (ed && spotEdit.form?.i === i)) return ''; // drawn as the draft below
     const p = at[i];
     if (!inside(p)) return '';
+    const off = s.patrol ? '' : ' off';
     const pin = s.home
-      ? `<polygon class="pin home" points="${star(p.px, p.py, u * 1.3)}" stroke-width="${u / 4}"><title>${i + 1}. ${esc(s.name)} (titik tunggu)</title></polygon>`
-      : `<circle class="pin" cx="${p.px}" cy="${p.py}" r="${u * 0.75}" stroke-width="${u / 4}"><title>${i + 1}. ${esc(s.name)}</title></circle>`;
+      ? `<polygon class="pin home${off}" points="${star(p.px, p.py, u * 1.3)}" stroke-width="${u / 4}"><title>${i + 1}. ${esc(s.name)} (titik tunggu)</title></polygon>`
+      : `<circle class="pin${off}" cx="${p.px}" cy="${p.py}" r="${u * 0.75}" stroke-width="${u / 4}"><title>${i + 1}. ${esc(s.name)}</title></circle>`;
     const label = `<text class="pin-no" x="${p.px + u * 1.1}" y="${p.py - u * 0.6}" font-size="${u * 1.5}" stroke-width="${u / 3}">${i + 1}</text>`;
     // while editing, a bigger invisible circle makes the pin easy to grab with a finger
     return ed ? `<g class="spot${spotEdit.drag?.i === i ? ' dragging' : ''}" data-i="${i}"><circle class="hit" cx="${p.px}" cy="${p.py}" r="${u * 2.2}"/>${pin}${label}</g>` : pin + label;
@@ -1426,7 +1550,8 @@ function updateMapMarks(r, map) {
     ? (spotEdit.form ? 'Lingkaran putus-putus: posisi titik yang sedang diisi. Klik atau ketuk peta untuk memindahkannya.'
       : 'Klik atau ketuk peta untuk menambah titik di sana. Seret pin untuk memindahkannya, klik pin untuk mengubah nama atau keterangannya.')
     : editingLanes(r, map) ? 'Klik tempat kosong untuk menambah simpang; kalau ada simpang terpilih, lorong langsung tersambung ke sana. Klik simpang lalu simpang lain untuk menyambungnya. Seret simpang untuk memindahkannya. Esc melepas pilihan.'
-      : `Pin biru: lokasi tersimpan, bintang: titik tunggu.${dp && inside(dp) ? ' Kotak hijau: dock (posisi robot saat mengisi).' : ''} ${route.length > 1 ? 'Nomor dan garis putus-putus biru: urutan patroli.' : ''}${laneView(map).edges.length ? ' Garis hijau: jalur perjalanan.' : ''}`) + tracksNote;
+      : v3 ? `Seret untuk memutar dan memiringkan peta, roda mouse untuk zoom, Shift + seret untuk menggeser. Pin biru ikut patroli, pin putih tidak${canEditSpots(map) ? ': klik pin untuk mengubahnya' : ''}.${dp && inside(dp) ? ' Kotak hijau: dock.' : ''}${route.length > 1 ? ' Garis putus-putus biru: rute patroli.' : ''}`
+      : `Pin biru: lokasi tersimpan, bintang: titik tunggu.${map.spots.some((s) => !s.patrol) ? ' Pin putih: tidak ikut patroli.' : ''}${dp && inside(dp) ? ' Kotak hijau: dock (posisi robot saat mengisi).' : ''} ${route.length > 1 ? 'Nomor dan garis putus-putus biru: urutan patroli.' : ''}${laneView(map).edges.length ? ' Garis hijau: jalur perjalanan.' : ''}`) + tracksNote;
   placeRobot(r, map);
 }
 

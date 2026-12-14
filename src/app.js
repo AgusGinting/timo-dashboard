@@ -46,7 +46,7 @@ const isAdmin = (u) => u.role === 'admin';
 const rowEvent = (r) => ({ ...r, data: JSON.parse(r.data) });
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const spotOut = (s, name) => ({ name, x: s.x, y: s.y, rotation: finite(s.rotation) ? s.rotation : 0, home: s.home === true,
-  note: typeof s.note === 'string' ? s.note.trim().slice(0, 500) : '' });
+  note: typeof s.note === 'string' ? s.note.trim().slice(0, 500) : '', patrol: s.patrol !== false }); // robots before 0.26.0 send no patrol: all spots
 const LANE_ID = /^[A-Za-z0-9_-]{1,20}$/;
 /** Validates a lane network from the editor: nodes inside the map, edges between existing nodes, no loops or duplicates. */
 function checkLanes(map, b) {
@@ -97,7 +97,7 @@ function personFields(b) {
 }
 const VISIBILITY = ['public', 'name', 'hidden'];
 const VISIBILITY_LABEL = { public: 'Nama, peran, dan keterangan', name: 'Nama dan peran saja', hidden: 'Jangan disebut' };
-const readSpots =(json) => JSON.parse(json).map((s) => ({ note: '', ...s })); // spots stored before v0.6.0 have no note
+const readSpots =(json) => JSON.parse(json).map((s) => ({ note: '', patrol: true, ...s })); // older spots have no note (v0.6.0) or patrol
 const shiftDay = (day, n) => new Date(Date.parse(day) + n * 86400_000).toISOString().slice(0, 10);
 
 function send(res, status, body, headers = {}) {

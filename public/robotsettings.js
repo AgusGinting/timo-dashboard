@@ -24,6 +24,8 @@ globalThis.RobotSettings = (() => {
     face_match_threshold: { type: 'num', min: 0.3, max: 0.8, group: 'face', label: 'Ambang mengenali orang', hint: 'Lebih tinggi = lebih ketat, lebih jarang salah orang.' },
     head_tilt_gain: { type: 'num', min: 0, max: 150, group: 'face', label: 'Gerak kepala atas-bawah', hint: '0 = mati.' },
     face_follow_mirror: { type: 'bool', group: 'face', label: 'Balik arah kiri-kanan kepala' },
+    face_max_m: { type: 'num', min: 0.5, max: 10, group: 'face', label: 'Jarak terjauh wajah diikuti dan disapa (meter)',
+      hint: 'Orang lebih jauh diabaikan: kepala tidak menoleh, robot tidak menyapa. Diperkirakan dari besar wajah di kamera. Aplikasi robot 0.26.0 ke atas.' },
     face_style: { type: 'enum', group: 'face', label: 'Wajah di layar', values: { sticker: 'Stiker', cartoon: 'Kartun', kawaii: 'Kawaii' } },
     light_mode: { type: 'bool', group: 'face', label: 'Latar putih' },
     dock_below: { type: 'num', min: 10, max: 60, group: 'battery', label: 'Pulang ke dock saat baterai ≤ (%)', hint: 'Juga menghentikan patroli.' },

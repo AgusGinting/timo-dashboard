@@ -861,6 +861,41 @@ kbd { font: inherit; font-size: .85em; font-weight: 600; border: 1px solid var(-
 .spot-list li.dragging { background: var(--surface); outline: 2px dashed #1f63d1; outline-offset: -2px; cursor: grabbing; }
 .spot-list button:disabled { opacity: .4; cursor: default; }
 .patrol-tag { margin-left: .2rem; font-weight: 600; }
+/* spots left out of the patrol: hollow pin, grey number */
+.map-view .pin.off { fill: #fff; stroke: #8b9099; }
+.spot-list li.no-patrol .spot-no { background: transparent; color: var(--ink-2); box-shadow: inset 0 0 0 2px #8b9099; }
+.spot-list .patrol-check { display: inline-flex; align-items: center; gap: .3rem; font-size: .85rem; flex-shrink: 0; align-self: center; cursor: pointer; }
+.spot-list .patrol-check input { min-height: 0; margin: 0; width: 1.1rem; height: 1.1rem; }
+
+/* 3D map: the floor tilted in perspective, the wall layers stacked on it, pins standing upright facing the viewer */
+.map-view .stage3d { perspective: 1600px; overflow: hidden; touch-action: none; cursor: grab; user-select: none; padding: 3rem 1rem;
+  border-radius: 12px; background: radial-gradient(ellipse at 50% 30%, #2b3a55, #111827 75%); }
+.map-view .stage3d:active { cursor: grabbing; }
+.map-view .map-frame.map3d { transform: translate(var(--px), var(--py)) scale(var(--zoom)) rotateX(var(--tilt)) rotateZ(var(--rot));
+  transform-style: preserve-3d; transition: transform .12s ease-out; filter: none !important; overflow: visible !important; border: 0;
+  box-shadow: 0 40px 80px rgba(0, 0, 0, .55); }
+.map3d .walls, .map3d .pins3d { position: absolute; inset: 0; transform-style: preserve-3d; pointer-events: none; }
+.map-view .map3d .walls img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.map-view .map3d .walls img:last-child { filter: brightness(2.2); }
+.map-view .map3d svg { transform: translateZ(.5px); }
+.pin3d { --c: #8b9099; position: absolute; display: flex; flex-direction: column; align-items: center; padding: 0; margin: 0; border: 0; background: none;
+  font: inherit; line-height: 1; color: inherit; cursor: pointer; pointer-events: auto; min-height: 0;
+  transform-origin: 50% 100%; transform: translate(-50%, -100%) rotateZ(calc(-1 * var(--rot))) rotateX(calc(-1 * var(--tilt))); }
+span.pin3d { cursor: default; }
+.map-view .pin3d, .map-view .pin3d:hover, .map-view .pin3d:active { background: none; border: 0; box-shadow: none; } /* not the house button look */
+.pin3d.on { --c: #1f63d1; }
+.pin3d.home.on { --c: #d98a00; }
+.pin3d::after { content: ''; width: 3px; height: 1.7rem; background: var(--c); border-radius: 2px; }
+.pin3d-head { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; background: var(--c); color: #fff; font-weight: 700; font-size: .9rem;
+  border: 2px solid #fff; box-shadow: 0 3px 8px rgba(0, 0, 0, .45); transition: transform .12s; }
+.pin3d:not(.on) .pin3d-head { background: #fff; color: #5b616b; border-color: var(--c); }
+.pin3d-name { margin-bottom: .25rem; padding: .2rem .45rem; border-radius: .45rem; background: rgba(255, 255, 255, .94); color: #1b2230; font-size: .75rem;
+  white-space: nowrap; box-shadow: 0 1px 4px rgba(0, 0, 0, .35); }
+.pin3d:not(.on) .pin3d-name { opacity: .7; }
+button.pin3d:hover .pin3d-head { transform: scale(1.15); }
+.pin3d:focus-visible { outline: none; }
+.pin3d:focus-visible .pin3d-head { outline: 3px solid #ffb703; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .map-view .map-frame.map3d, .pin3d-head { transition: none; } }
 /* live robot marker: its own layer above the pins, never catches clicks (the spot editor stays usable under it) */
 .map-view .robot-dot polygon { fill: #e2571e; }
 .map-view .robot-dot.stale circle, .map-view .robot-dot.stale polygon { fill: #8b9099; }
